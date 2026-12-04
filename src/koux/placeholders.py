@@ -1,0 +1,39 @@
+"""i18n 변수·인라인 태그를 ⟦n⟧ 자리표시자로 보호하고 되돌린다."""
+
+import re
+from collections import Counter
+
+_PATTERNS = [
+    r"\{\{\s*[^{}]+?\s*\}\}",  # {{count}}
+    r"\$\{[^}]+\}",  # ${user.name}
+    r"\{[\w.]+\}",  # {name}
+    r"%\(\w+\)[sdif]",  # %(name)s
+    r"%\d+\$[sdif@]",  # %1$s
+    r"%[sdif@]",  # %s
+    r"</?[A-Za-z][\w-]*(?:\s[^<>]*)?/?>",  # <b>, </b>, <br/>
+    r"</?\d+>",  # i18next <1></1>
+]
+_TOKEN_RE = re.compile("|".join(f"(?:{p})" for p in _PATTERNS))
+_MARK_RE = re.compile(r"⟦(\d+)⟧")
+
+
+def protect(text: str) -> tuple[str, list[str]]:
+    tokens: list[str] = []
+
+    def sub(m: re.Match) -> str:
+        tokens.append(m.group(0))
+        return f"⟦{len(tokens) - 1}⟧"
+
+    return _TOKEN_RE.sub(sub, text), tokens
+
+
+def restore(masked: str, tokens: list[str]) -> str:
+    def sub(m: re.Match) -> str:
+        i = int(m.group(1))
+        return tokens[i] if i < len(tokens) else m.group(0)
+
+    return _MARK_RE.sub(sub, masked)
+
+
+def placeholder_multiset(masked: str) -> Counter[str]:
+    return Counter(_MARK_RE.findall(masked))

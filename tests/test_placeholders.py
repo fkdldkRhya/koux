@@ -1,0 +1,34 @@
+from koux.placeholders import placeholder_multiset, protect, restore
+
+
+def test_roundtrip():
+    m, t = protect("{name}님, <b>{{count}}</b>개 남았어요 %s")
+    assert "⟦" in m and "{" not in m and "<b>" not in m
+    assert restore(m, t) == "{name}님, <b>{{count}}</b>개 남았어요 %s"
+
+
+def test_reordered_placeholders_ok():
+    m, t = protect("{a}가 {b}를")
+    swapped = "⟦1⟧를 ⟦0⟧가"
+    assert placeholder_multiset(swapped) == placeholder_multiset(m)
+    assert restore(swapped, t) == "{b}를 {a}가"
+
+
+def test_missing_placeholder_detected():
+    m, _ = protect("{name}님 환영해요")
+    assert placeholder_multiset("환영해요") != placeholder_multiset(m)
+
+
+def test_template_literal_and_i18next_tags():
+    m, t = protect("${user.name}님 <1>확인</1>")
+    assert m.count("⟦") == 3
+    assert restore(m, t) == "${user.name}님 <1>확인</1>"
+
+
+def test_printf_variants():
+    m, t = protect("%(count)d개 · %1$s · %@")
+    assert m.count("⟦") == 3 and restore(m, t) == "%(count)d개 · %1$s · %@"
+
+
+def test_no_placeholders():
+    assert protect("저장") == ("저장", [])
