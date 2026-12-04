@@ -141,3 +141,10 @@ async def test_audit_reports_failed_ids(engine_with):
     eng = engine_with([AdapterError("down")])
     r = await eng.audit([CopyItem(id="1", text="저장"), CopyItem(id="2", text="OK")], Tone.FRIENDLY)
     assert r.failed_ids == ["1"] and r.issue_count == 0
+
+
+async def test_compact_unchanged_rows_accepted(engine_with):
+    raw = json.dumps({"items": [{"id": "1", "changed": False}, {"id": "2", "changed": True, "polished": "줄 삭제", "reason": "명사형"}]}, ensure_ascii=False)
+    eng = engine_with([raw])
+    r = await eng.audit([CopyItem(id="1", text="이메일"), CopyItem(id="2", text="이 줄을 뺍니다")], Tone.FRIENDLY)
+    assert (r.issue_count, r.issues[0].id, r.failed_ids) == (1, "2", [])
