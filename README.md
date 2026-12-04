@@ -26,7 +26,7 @@ koux eval eval/evalset.jsonl --model gemma4:12b
 
 | 모델 | 상태 |
 |---|---|
-| `gemma3:12b` | 기본값. 품질 기준 통과, 지연 p95 9초(M5 24GB) |
+| `gemma3:12b` | 기본값. 과교정 25%(목표 10%), 문구당 3.1초(M5 24GB, 배치 5) |
 | `gemma4:26b-a4b` | 운영 서버 후보. 서버에서 `koux eval`로 확인 예정 |
 | `gemma4:12b` | 대안 |
 | `gemma3:4b` | 비권장. 과교정 23.5%, 변수 누락 발생 |
@@ -93,10 +93,15 @@ glossary:                 # 기본 glossary에 키 단위로 병합
 ## 품질 평가
 
 ```bash
-koux eval eval/evalset.jsonl
+koux eval eval/final2.jsonl --auto --batch 5          # 훅과 같은 조건
+koux eval eval/holdout.jsonl --auto --batch 5 --shuffle 1 --repeat 3 --out r.json
 ```
 
-맥 24GB, `gemma3:12b` 기준 첫 측정 결과는 다음과 같습니다(2026-12-04, 42건).
+- `eval/holdout.jsonl`, `eval/final.jsonl`: 튜닝용(dev). `eval/final2.jsonl`: 최종 판정용. 세 셋 모두 프롬프트 예시와 겹치지 않는지 테스트로 검사합니다.
+- 기존 `eval/evalset.jsonl`은 프롬프트 예시와 겹쳐서 판단력 측정에 쓰지 않습니다.
 
-- 변수 누락 0건, JSON 실패 0%, 과교정 0%, 정답 일치 29/29
-- 지연 p50 6.4초 / p95 9.0초
+맥 24GB, `gemma3:12b`, 배치 5 기준(2026-12-05, final2 80건)은 다음과 같습니다.
+
+- 과교정 25%(단일 모드 52.5%), 고칠 문구 고침 95%, 변수 누락 0, JSON 실패 0%
+- 호출 p95 16.9초, 문구당 3.1초. 20개를 편집한 직후 종료해도 80초 안에 모두 검수됩니다.
+- 자세한 내용: `docs/superpowers/specs/2026-12-04-batch-reliability-goals.md`
