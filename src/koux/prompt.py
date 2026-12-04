@@ -70,6 +70,6 @@ def build_messages(
     user = _template("user.md").substitute(
         tone_label=glossary.tones[tone.value].label, tone_name=tone.value,
         examples_block=_examples_block(glossary, items, tone, max_examples),
-        repair_block=repair, items_json=json.dumps(payload, ensure_ascii=False, indent=1),
+        repair_block=repair, items_json=json.dumps(payload, ensure_ascii=False),
     )
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]

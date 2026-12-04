@@ -55,3 +55,14 @@ def test_examples_prefer_matching_component_and_tone(glossary):
 def test_examples_exclude_other_tone(glossary):
     msgs = build_messages([MaskedItem("a", "x", ComponentType.TOAST, None)], Tone.FRIENDLY, glossary)
     assert not any("계정을 삭제했습니다" in l for l in _examples(msgs))
+
+
+def test_items_sent_on_one_line(glossary):  # 들여쓴 입력은 모델이 출력에서 따라 해 토큰을 낭비한다
+    user = build_messages([MaskedItem("a", "저장", ComponentType.BUTTON, None), MaskedItem("b", "취소", ComponentType.BUTTON, None)], Tone.FRIENDLY, glossary)[1]["content"]
+    assert "\n" not in user.split("<items>\n")[1].split("\n</items>")[0]
+
+
+def test_output_schema_is_id_polished_reason(glossary):  # changed·component_type은 코드가 계산 → 출력 토큰 절약
+    system = build_messages([MaskedItem("a", "저장", ComponentType.BUTTON, None)], Tone.FRIENDLY, glossary)[0]["content"]
+    assert '{"id": "입력 id", "polished": "최종 문구", "reason":' in system
+    assert '"changed"' not in system and '"component_type": "컴포넌트"' not in system

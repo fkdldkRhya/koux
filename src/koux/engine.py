@@ -134,10 +134,10 @@ class Engine:
         row = by_id.get(w.item.id)
         if row is None:
             return "missing_id"
-        changed = bool(row.get("changed"))
         polished = str(row.get("polished") or "").strip()
         component = row.get("component_type")
-        if not changed or polished == w.masked:
+        # changed는 출력에서 빠졌다: 있으면 존중하고(false = 그대로), 없으면 polished가 원문과 다른지로 판단
+        if row.get("changed") is False or polished == w.masked:
             w.finish(w.masked, False, "", component)
             return None
         if not polished:

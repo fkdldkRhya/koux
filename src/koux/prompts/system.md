@@ -16,7 +16,7 @@ $component_block
 
 ## 출력 형식
 설명 없이 JSON 객체 하나만 출력합니다.
-{"items": [{"id": "입력 id", "component_type": "컴포넌트", "changed": true 또는 false, "polished": "최종 문구", "reason": "한 문장 이유"}]}
+{"items": [{"id": "입력 id", "polished": "최종 문구", "reason": "고쳤다면 20자 안팎의 이유"}]}
 - 입력의 모든 id를 빠짐없이 한 번씩 포함합니다.
-- changed가 false면 polished는 원문과 똑같이, reason은 빈 문자열로 둡니다.
-- 입력 component_type이 "auto"면 문맥을 보고 위 컴포넌트 중 하나로 추론해 component_type에 적습니다. 그 외에는 입력 값을 그대로 적습니다.
+- 모든 항목의 polished에 최종 문구를 적습니다. 고칠 필요가 없으면 원문을 그대로 적고 reason은 빈 문자열로 둡니다.
+- 입력 component_type이 "auto"면 문맥을 보고 위 컴포넌트 중 무엇인지 판단해 그 기준을 적용합니다.
