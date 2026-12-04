@@ -1,0 +1,175 @@
+"""하네스 파이프라인: 정리 → 조립 → 호출 → 파싱 → 검증 → 자가수정 → 폴백 → 기록."""
+
+import asyncio
+import re
+from typing import Protocol
+
+from koux.adapters.base import AdapterError, ModelAdapter
+from koux.config import Settings
+from koux.glossary import Glossary, merge_glossary
+from koux.jsonparse import extract_json
+from koux.placeholders import placeholder_multiset, protect, restore
+from koux.prompt import MaskedItem, build_messages
+from koux.trace import Trace
+from koux.types import AuditIssue, AuditResult, ComponentType, CopyItem, ItemOutcome, PolishResult, Tone
+
+_HANGUL = re.compile(r"[가-힣]")
+
+
+class RecorderLike(Protocol):
+    def emit(self, trace: Trace, outcomes: list[ItemOutcome]) -> None: ...
+
+
+class _Work:
+    """항목 하나의 처리 상태."""
+
+    def __init__(self, item: CopyItem) -> None:
+        self.item = item
+        lead = len(item.text) - len(item.text.lstrip())
+        trail = len(item.text) - len(item.text.rstrip())
+        self.prefix, self.suffix = item.text[:lead], item.text[len(item.text) - trail :] if trail else ""
+        core = item.text.strip()
+        self.masked, self.tokens = protect(core)
+        self.outcome: ItemOutcome | None = None
+        self.error: str | None = None
+
+    def finish(self, polished_masked: str, changed: bool, reason: str, component: str | None) -> None:
+        text = self.prefix + restore(polished_masked, self.tokens) + self.suffix
+        self.outcome = ItemOutcome(
+            id=self.item.id, original=self.item.text, polished=text if changed else self.item.text,
+            changed=changed, reason=reason if changed else "", component_type=component,
+        )
+
+    def fallback(self, why: str) -> None:
+        self.outcome = ItemOutcome(
+            id=self.item.id, original=self.item.text, polished=self.item.text, changed=False,
+            reason="", component_type=None, fallback_reason=why,
+        )
+
+
+class Engine:
+    def __init__(self, adapter: ModelAdapter, glossary: Glossary, settings: Settings, recorder: RecorderLike | None = None) -> None:
+        self.adapter = adapter
+        self.glossary = glossary
+        self.settings = settings
+        self.recorder = recorder
+        self._sem = asyncio.Semaphore(settings.max_concurrency)
+
+    async def run(
+        self, items: list[CopyItem], tone: Tone, *, overrides: dict | None = None, client: str = "local", tool: str = "audit"
+    ) -> tuple[list[ItemOutcome], Trace]:
+        trace = Trace(client=client, tool=tool)
+        glossary = merge_glossary(self.glossary, overrides or {})
+        with trace.step("normalize") as d:
+            works = [_Work(i) for i in items]
+            todo = []
+            for w in works:
+                if _HANGUL.search(w.item.text):
+                    todo.append(w)
+                else:
+                    w.finish(w.masked, False, "", None)
+            d.update(total=len(works), to_model=len(todo))
+        bs = max(1, self.settings.batch_size)
+        batches = [todo[i : i + bs] for i in range(0, len(todo), bs)]
+        await asyncio.gather(*(self._run_batch(b, tone, glossary, trace) for b in batches))
+        outcomes = [w.outcome for w in works]
+        with trace.step("record", changed=sum(o.changed for o in outcomes)):
+            if self.recorder:
+                self.recorder.emit(trace, outcomes)
+        return outcomes, trace
+
+    async def _run_batch(self, batch: list["_Work"], tone: Tone, glossary: Glossary, trace: Trace) -> None:
+        pending = batch
+        notes: dict[str, str] = {}
+        for attempt in range(self.settings.max_repair + 1):
+            if attempt > 0:
+                trace.add("repair", attempt=attempt, ids=[w.item.id for w in pending], notes=dict(notes))
+            masked = [MaskedItem(w.item.id, w.masked, w.item.component_type, w.item.context) for w in pending]
+            with trace.step("assemble") as d:
+                messages = build_messages(masked, tone, glossary, notes or None)
+                d["messages"] = messages
+            try:
+                async with self._sem:
+                    with trace.step("call", attempt=attempt) as d:
+                        raw = await self.adapter.generate(
+                            messages, temperature=self.settings.temperature,
+                            max_tokens=self.settings.max_tokens, json_mode=True,
+                        )
+                        d["raw"] = raw
+            except AdapterError as e:
+                with trace.step("fallback", reason="model_unavailable", ids=[w.item.id for w in pending]):
+                    for w in pending:
+                        w.fallback(f"model_unavailable: {e}")
+                return
+            with trace.step("parse") as d:
+                try:
+                    data = extract_json(raw)
+                    rows = data.get("items", []) if isinstance(data, dict) else data
+                    by_id = {str(r.get("id")): r for r in rows if isinstance(r, dict)}
+                except ValueError:
+                    by_id = None
+                d["ok"] = by_id is not None
+            with trace.step("validate") as d:
+                notes, failed = {}, []
+                for w in pending:
+                    err = self._validate(w, by_id)
+                    if err:
+                        w.error = err
+                        notes[w.item.id] = _NOTE[err.split(":")[0]]
+                        failed.append(w)
+                d["failed"] = {w.item.id: w.error for w in failed}
+            pending = failed
+            if not pending:
+                return
+        with trace.step("fallback", ids=[w.item.id for w in pending]):
+            for w in pending:
+                w.fallback(w.error or "unknown")
+
+    @staticmethod
+    def _validate(w: "_Work", by_id: dict | None) -> str | None:
+        if by_id is None:
+            return "bad_json"
+        row = by_id.get(w.item.id)
+        if row is None:
+            return "missing_id"
+        changed = bool(row.get("changed"))
+        polished = str(row.get("polished") or "").strip()
+        component = row.get("component_type")
+        if not changed or polished == w.masked:
+            w.finish(w.masked, False, "", component)
+            return None
+        if not polished:
+            return "empty"
+        if placeholder_multiset(polished) != placeholder_multiset(w.masked):
+            return f"placeholder_mismatch: {polished}"
+        w.finish(polished, True, str(row.get("reason") or ""), component)
+        return None
+
+    async def audit(self, items: list[CopyItem], tone: Tone, *, overrides: dict | None = None, client: str = "local") -> AuditResult:
+        outcomes, trace = await self.run(items, tone, overrides=overrides, client=client, tool="audit")
+        src = {i.id: i for i in items}
+        issues = [
+            AuditIssue(id=o.id, original=o.original, suggested=o.polished, reason=o.reason, file=src[o.id].file, line=src[o.id].line)
+            for o in outcomes if o.changed
+        ]
+        return AuditResult(checked_count=len(items), issue_count=len(issues), issues=issues, request_id=trace.request_id)
+
+    async def polish(
+        self, text: str, component_type: ComponentType, tone: Tone, context: str | None = None,
+        *, overrides: dict | None = None, client: str = "local",
+    ) -> PolishResult:
+        item = CopyItem(id="1", text=text, component_type=component_type, context=context)
+        outcomes, trace = await self.run([item], tone, overrides=overrides, client=client, tool="polish")
+        o = outcomes[0]
+        return PolishResult(
+            original=text, polished=o.polished, changed=o.changed, reason=o.reason or (o.fallback_reason or ""),
+            tone=tone, adapter=self.adapter.name, request_id=trace.request_id,
+        )
+
+
+_NOTE = {
+    "bad_json": "JSON 형식이 아니었습니다. 지정한 JSON 객체 하나만 출력하세요.",
+    "missing_id": "이 id가 답에 없었습니다. 모든 id를 포함하세요.",
+    "empty": "polished가 비어 있었습니다.",
+    "placeholder_mismatch": "자리표시자(⟦n⟧)가 누락되거나 바뀌었습니다. 원문의 자리표시자를 모두 그대로 남기세요.",
+}
