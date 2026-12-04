@@ -41,11 +41,12 @@ def _auto_axis(cfg: ProjectConfig, name: str) -> dict | None:
 
 
 def effective_tone(cfg: ProjectConfig, default: Tone) -> Tone:
-    """위쪽 tone > 강하게 따를 만한 자동 추정 톤 > 기본값."""
+    """위쪽 tone > 자동 추정 톤(약하게 이상) > 기본값.
+    약하게 단계도 "관례에 맞는 문구는 그대로"라서 목표 톤이 관례와 어긋나면 안 된다. 강하게·약하게의 차이는 지시문과 예시(project_overrides)다."""
     if cfg.tone:
         return cfg.tone
     axis = _auto_axis(cfg, "tone")
-    if axis and (axis.get("follow") or 0) >= FOLLOW_STRONG:
+    if axis and (axis.get("follow") or 0) >= FOLLOW_WEAK:
         try:
             return Tone(axis["value"])
         except ValueError:

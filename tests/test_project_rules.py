@@ -70,7 +70,9 @@ def test_project_overrides_upper_wins_and_caps():
 def test_auto_tone_used_only_when_strong():
     root = Path(".")
     assert effective_tone(ProjectConfig(root=root, auto=auto("b2b", 0.75)), Tone.FRIENDLY) == Tone.B2B
-    assert effective_tone(ProjectConfig(root=root, auto=auto("b2b", 0.6)), Tone.FRIENDLY) == Tone.FRIENDLY
+    # 약하게(0.4~0.7)도 목표 톤은 관례 쪽: 관례에 맞는 문구를 다른 말투로 바꾸면 안 된다 (실제 저장소 emma: 합쇼체 0.94, follow 0.51)
+    assert effective_tone(ProjectConfig(root=root, auto=auto("b2b", 0.51)), Tone.FRIENDLY) == Tone.B2B
+    assert effective_tone(ProjectConfig(root=root, auto=auto("b2b", 0.39)), Tone.FRIENDLY) == Tone.FRIENDLY
     assert effective_tone(ProjectConfig(root=root, auto=auto("b2b", 0.9, strings=10)), Tone.FRIENDLY) == Tone.FRIENDLY
     assert project_overrides(ProjectConfig(root=root)) is None
 
