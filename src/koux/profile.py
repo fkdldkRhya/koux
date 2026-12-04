@@ -8,6 +8,7 @@ import random
 import re
 import subprocess
 from collections import Counter, defaultdict
+import sys
 from datetime import date
 from pathlib import Path
 
@@ -16,7 +17,7 @@ from koux.config import Settings
 from koux.hooks.extract import extract_strings, is_target, is_test_file
 from koux.jsonparse import extract_json
 from koux.prompt import _template
-from koux.projectcfg import MAX_SAMPLES, MAX_TERMS, MIN_STRINGS, ProjectConfig
+from koux.projectcfg import CONFIG_NAME, MAX_SAMPLES, MAX_TERMS, MIN_STRINGS, ProjectConfig, load_project_config, write_auto_block
 from koux.types import ComponentType, CopyItem, Tone
 
 _TRAIL = ".!?…~ \t\n)\"'」』"
@@ -182,3 +183,41 @@ async def build_profile(root: Path, cfg: ProjectConfig, engine, settings: Settin
         prof["words"] = words
     prof["term_candidates"] = await _pick_terms(engine, settings, _term_pool(_occurrences(root, cfg)))
     return prof
+
+
+REFRESH_DAYS = 7
+REFRESH_CHANGE = 0.2
+
+
+def needs_refresh(cfg: ProjectConfig, string_count: int, today: date) -> bool:
+    """auto 블록이 7일 이상 지났거나 문구 수가 20% 이상 바뀌었으면 다시 만든다."""
+    a = cfg.auto or {}
+    try:
+        age = (today - date.fromisoformat(str(a.get("generated")))).days
+    except ValueError:
+        return True
+    before = a.get("strings") or 0
+    return age >= REFRESH_DAYS or abs(string_count - before) >= REFRESH_CHANGE * max(before, 1)
+
+
+def main() -> None:
+    """훅이 띄우는 백그라운드 갱신: python -m koux.profile <저장소>. 필요할 때만 auto 블록을 다시 쓴다."""
+    import asyncio
+
+    from koux.cli import build_engine
+    from koux.hooks.log import hook_log
+
+    settings = Settings()
+    try:
+        cfg = load_project_config(Path(sys.argv[1]))
+        if cfg.auto is None or not needs_refresh(cfg, len(collect_strings(cfg.root, cfg)), date.today()):
+            return
+        prof = asyncio.run(build_profile(cfg.root, cfg, build_engine(settings, None, quiet=True), settings))
+        write_auto_block(cfg.root / CONFIG_NAME, prof)
+        hook_log(settings, f"profile refreshed {cfg.root} strings={prof['strings']}")
+    except Exception as e:
+        hook_log(settings, f"profile refresh failed: {type(e).__name__}: {e}")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,5 +1,6 @@
 """훅 공통 로직: 편집 시 비동기 검수 시작 + 결과 전달, 종료 시 게이트."""
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -29,6 +30,29 @@ def spawn_worker(job_path: Path) -> None:
         [sys.executable, "-m", "koux.hooks.worker", str(job_path)],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
     )
+
+
+PROFILE_CHECK_EVERY = 24 * 3600  # 같은 저장소의 갱신 확인은 하루 한 번
+
+
+def spawn_profile(root: Path) -> None:
+    subprocess.Popen(
+        [sys.executable, "-m", "koux.profile", str(root)],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+    )
+
+
+def maybe_refresh_profile(cwd: Path, settings: Settings) -> None:
+    """init으로 만든 auto 블록이 있을 때만, 하루 한 번 백그라운드 확인을 띄운다. 문구 수 세기와 갱신 판단은 그 프로세스가 한다."""
+    cfg = load_project_config(Path(cwd))
+    if cfg.auto is None:
+        return
+    stamp = Path(settings.home) / "profiles" / (hashlib.sha1(str(cfg.root).encode()).hexdigest()[:16] + ".stamp")
+    if stamp.exists() and time.time() - stamp.stat().st_mtime < PROFILE_CHECK_EVERY:
+        return
+    stamp.parent.mkdir(parents=True, exist_ok=True)
+    stamp.touch()
+    spawn_profile(cfg.root)
 
 
 def render_feedback(issues: list[PendingIssue], root: Path | None = None) -> str:
@@ -167,6 +191,11 @@ def handle_stop(ev: StopEvent, settings: Settings) -> StopDecision:
             warn = f"[koux] 문구 {unchecked}건을 시간 안에 검수하지 못했어요. 직접 확인하세요." if unchecked else ""
             if not remaining:
                 st.stop_rounds = 0
+                if not any(j.status == "running" for j in st.jobs.values()):  # 게이트 통과·도는 검수 없음: GPU를 다투지 않을 때만 갱신
+                    try:
+                        maybe_refresh_profile(Path(ev.cwd), settings)  # yaml 읽기·스탬프·프로세스 띄우기뿐이라 잠금 안에서도 짧다
+                    except Exception:
+                        hook_log(settings, "profile refresh check error\n" + traceback.format_exc())
                 return StopDecision(False, warn)
             if st.stop_rounds >= MAX_STOP_ROUNDS:
                 msg = f"[koux] 종료 차단 상한({MAX_STOP_ROUNDS}회)에 도달해 통과시킵니다. 남은 문구 {len(remaining)}건은 직접 확인하세요."
