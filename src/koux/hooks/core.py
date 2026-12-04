@@ -12,6 +12,7 @@ from koux.config import Settings
 from koux.hooks import worker
 from koux.hooks.agents.base import EditEvent, StopDecision, StopEvent
 from koux.hooks.extract import extract_strings, is_target, is_test_file
+from koux.hooks.gitscan import scan_git_changes
 from koux.hooks.log import hook_log
 from koux.hooks.state import Job, PendingIssue, SessionState, text_hash
 from koux.projectcfg import ProjectConfig, load_project_config
@@ -121,6 +122,10 @@ def _wait_jobs(ev: StopEvent, settings: Settings) -> None:
 
 def handle_stop(ev: StopEvent, settings: Settings) -> StopDecision:
     try:
+        # 훅을 거치지 않은 편집(셸 등)도 잡는다: git 변경분 중 아직 검수 안 된 문구를 작업으로 올린다
+        changed = scan_git_changes(Path(ev.cwd))
+        if changed:
+            handle_edit(EditEvent(ev.agent, ev.session_id, Path(ev.cwd), changed), settings)
         if not SessionState.path(settings.home, ev.agent, ev.session_id).exists():
             return StopDecision(False)
         _wait_jobs(ev, settings)
