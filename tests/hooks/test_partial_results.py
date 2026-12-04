@@ -1,0 +1,95 @@
+"""배치 단위 저장: 시간 초과나 오류가 나도 끝난 배치의 결과는 남고, 재시도는 남은 문구만 보낸다."""
+
+import asyncio
+import subprocess
+
+import pytest
+
+import koux.hooks.core as core
+from fakes import FakeAdapter, replacer, request_items
+from koux.adapters.base import AdapterError
+from koux.engine import Engine
+from koux.hooks import worker
+from koux.hooks.agents.base import EditedFile, EditEvent, StopEvent
+from koux.hooks.state import SessionState, text_hash
+
+TEXTS = ["문구 가입니다", "문구 나입니다", "문구 다입니다", "문구 라입니다"]
+
+
+@pytest.fixture
+def repo(tmp_path):
+    r = tmp_path / "repo"
+    r.mkdir()
+    for args in (["init", "-q"], ["config", "user.email", "t@t"], ["config", "user.name", "t"]):
+        subprocess.run(["git", *args], cwd=r, check=True, capture_output=True)
+    (r / "A.tsx").write_text("".join(f"<p>{t}</p>\n" for t in TEXTS))
+    subprocess.run(["git", "add", "."], cwd=r, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-qm", "i"], cwd=r, check=True, capture_output=True)
+    (r / "A.tsx").write_text("".join(f"<p>{t}</p>\n" for t in TEXTS) + "\n")
+    return r
+
+
+def make_job(repo, settings, monkeypatch):
+    monkeypatch.setattr(core, "spawn_worker", lambda jp: None)
+    core.handle_edit(EditEvent("claude", "s1", repo, [EditedFile(repo / "A.tsx", None)]), settings)
+    with SessionState.locked(settings.home, "claude", "s1", str(repo)) as st:
+        (jid,) = st.jobs
+    return jid, worker.job_path(settings.home, jid)
+
+
+def state(settings, repo):
+    with SessionState.locked(settings.home, "claude", "s1", str(repo)) as st:
+        return st.model_copy(deep=True)
+
+
+def failing_on(text, base):
+    def fn(messages):
+        if any(i["text"] == text for i in request_items(messages)):
+            raise AdapterError("timeout")
+        return base(messages)
+
+    return fn
+
+
+def test_worker_keeps_finished_batches_when_one_fails(repo, settings, glossary, monkeypatch):
+    settings.batch_size = 2
+    jid, jp = make_job(repo, settings, monkeypatch)
+    eng = Engine(FakeAdapter(failing_on("문구 다입니다", replacer({"문구 가입니다": ("가", "r")}))), glossary, settings)
+    assert not worker.process(jp, settings, engine=eng)
+    st = state(settings, repo)
+    assert [p.original for p in st.pending.values()] == ["문구 가입니다"]
+    assert text_hash("문구 나입니다") in st.passed
+    assert st.jobs[jid].status == "failed" and "2건" in st.jobs[jid].error
+
+
+def test_retry_sends_only_unfinished_items(repo, settings, glossary, monkeypatch):
+    settings.batch_size = 2
+    _, jp = make_job(repo, settings, monkeypatch)
+    worker.process(jp, settings, engine=Engine(FakeAdapter(failing_on("문구 다입니다", replacer({}))), glossary, settings))
+    adapter = FakeAdapter(replacer({}))
+    assert worker.process(jp, settings, engine=Engine(adapter, glossary, settings))
+    assert [i["text"] for m in adapter.calls for i in request_items(m)] == ["문구 다입니다", "문구 라입니다"]
+    assert state(settings, repo).jobs[jp.stem].status == "done"
+
+
+def test_worker_stops_at_deadline_and_keeps_earlier_batches(repo, settings, glossary, monkeypatch):
+    settings.batch_size = 1
+    monkeypatch.setattr(worker, "MIN_CHUNK", 0.05)
+    jid, jp = make_job(repo, settings, monkeypatch)
+
+    class Slow(FakeAdapter):
+        async def generate(self, messages, **kw):
+            await asyncio.sleep(0.3)
+            return await super().generate(messages, **kw)
+
+    assert not worker.process(jp, settings, engine=Engine(Slow(replacer({})), glossary, settings), timeout=0.5)
+    st = state(settings, repo)
+    assert text_hash("문구 가입니다") in st.passed
+    assert st.jobs[jid].status == "failed" and "3건" in st.jobs[jid].error
+
+
+def test_stop_warns_about_items_still_running(repo, settings, monkeypatch):
+    make_job(repo, settings, monkeypatch)  # 작업이 끝나지 않은 채로 종료
+    monkeypatch.setattr(core, "STOP_BUDGET", 0.3)
+    d = core.handle_stop(StopEvent("claude", "s1", repo, False), settings)
+    assert not d.block and "4건" in d.message and "검수하지 못" in d.message

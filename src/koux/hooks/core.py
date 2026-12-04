@@ -21,6 +21,7 @@ MAX_STOP_ROUNDS = 3
 POLL = 0.5
 STOP_BUDGET = 80.0  # 종료 훅 전체 기한(초). 설치 시 훅 타임아웃 90초보다 짧게
 MIN_RETRY = 10.0  # 재시도에 남은 시간이 이보다 적으면 건너뛴다
+STOP_RESERVE = 3.0  # 대기 후 판정·응답에 남겨 둘 시간
 
 
 def spawn_worker(job_path: Path) -> None:
@@ -115,7 +116,7 @@ def handle_edit(ev: EditEvent, settings: Settings, deliver: bool = True) -> str 
 
 
 def _wait_jobs(ev: StopEvent, settings: Settings, budget_end: float) -> None:
-    deadline = min(time.monotonic() + settings.stop_wait, budget_end)
+    deadline = min(time.monotonic() + settings.stop_wait, budget_end - STOP_RESERVE)
     while True:
         with SessionState.locked(settings.home, ev.agent, ev.session_id, str(ev.cwd)) as st:
             stale = time.time() - settings.hook_timeout - 30
@@ -138,6 +139,10 @@ def handle_stop(ev: StopEvent, settings: Settings) -> StopDecision:
             return StopDecision(False)
         _wait_jobs(ev, settings, budget_end)
         with SessionState.locked(settings.home, ev.agent, ev.session_id, str(ev.cwd)) as st:
+            stale = time.time() - settings.hook_timeout - 30
+            for j in st.jobs.values():  # 기한을 넘긴 작업은 워커가 죽은 것으로 보고 실패 처리
+                if j.status == "running" and j.started_at <= stale:
+                    j.status, j.error = "failed", "작업 중단"
             retry = [j.id for j in st.jobs.values() if j.status == "failed" and not j.error_retried]
             for jid in retry:
                 st.jobs[jid].error_retried = True
@@ -147,12 +152,15 @@ def handle_stop(ev: StopEvent, settings: Settings) -> StopDecision:
             if left >= MIN_RETRY and jp.exists():
                 worker.process(jp, settings, timeout=left - 5)
         with SessionState.locked(settings.home, ev.agent, ev.session_id, str(ev.cwd)) as st:
-            unchecked = sum(len(j.items) for j in st.jobs.values() if j.id in retry and j.status != "done")
+            unchecked = sum(
+                1 for j in st.jobs.values() if (j.id in retry and j.status != "done") or j.status == "running"
+                for it in j.items if not worker._resolved(st, it)
+            )
             for key, p in list(st.pending.items()):
                 if count_open(Path(p.file), p.original) < p.baseline_count:
                     del st.pending[key]
             remaining = list(st.pending.values())
-            warn = f"[koux] 검수 서버 오류로 문구 {unchecked}건을 검수하지 못했어요. 직접 확인하세요." if unchecked else ""
+            warn = f"[koux] 문구 {unchecked}건을 시간 안에 검수하지 못했어요. 직접 확인하세요." if unchecked else ""
             if not remaining:
                 st.stop_rounds = 0
                 return StopDecision(False, warn)

@@ -44,68 +44,103 @@ def load_job(path: Path) -> dict:
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
-async def _audit(job: dict, settings: Settings, engine, timeout: float | None = None) -> AuditResult:
-    items = [CopyItem(**i) for i in job["items"]]
+MIN_CHUNK = 5.0  # 남은 기한이 이보다 짧으면 새 배치를 시작하지 않는다
+
+
+async def _audit(items: list[dict], job: dict, settings: Settings, engine, timeout: float) -> AuditResult:
     tone = Tone(job["tone"])
     if engine is None and settings.server_url:
         headers = {"Authorization": f"Bearer {settings.client_key}"} if settings.client_key else {}
-        body = {"items": job["items"], "tone": tone.value, "glossary_overrides": job.get("overrides") or None}
-        async with httpx.AsyncClient(timeout=timeout or settings.hook_timeout) as c:
+        body = {"items": items, "tone": tone.value, "glossary_overrides": job.get("overrides") or None}
+        async with httpx.AsyncClient(timeout=timeout) as c:
             r = await c.post(settings.server_url.rstrip("/") + "/v1/audit", json=body, headers=headers)
         r.raise_for_status()
         return AuditResult.model_validate(r.json())
-    if engine is None:
-        from koux.cli import build_engine
-
-        engine = build_engine(settings, load_project_config(Path(job["cwd"])), quiet=True)
     return await asyncio.wait_for(
-        engine.audit(items, tone, overrides=job.get("overrides") or None, client=f"hook:{job['agent']}"),
-        timeout=timeout or settings.hook_timeout,
+        engine.audit([CopyItem(**i) for i in items], tone, overrides=job.get("overrides") or None, client=f"hook:{job['agent']}"),
+        timeout=timeout,
     )
 
 
+def _resolved(st: SessionState, item: dict) -> bool:
+    """이미 결과가 반영된 문구: 재시도 때 다시 보내지 않는다."""
+    h = text_hash(item["text"])
+    return h in st.passed or h in st.suggested or PendingIssue.make_key(item["file"], item["text"]) in st.pending
+
+
+def _apply(st: SessionState, root: Path, items: list[dict], result: AuditResult) -> set[str]:
+    """배치 결과를 상태에 반영하고 검수하지 못한 id를 돌려준다."""
+    by_id = {i["id"]: i for i in items}
+    issued = set()
+    for iss in result.issues:
+        src = by_id.get(iss.id)
+        if not src or iss.original != src["text"]:  # 보낸 문구와 다른 응답은 버린다
+            continue
+        issued.add(iss.id)
+        original = src["text"]
+        suggested = clean(iss.suggested, MAX_SUGGESTED)
+        f = Path(src["file"])
+        key = PendingIssue.make_key(str(f), original)
+        st.pending[key] = PendingIssue(
+            key=key, file=str(f), line=src.get("line") or 0, original=original, suggested=suggested,
+            reason=clean(iss.reason, MAX_REASON), refs=find_references(root, original, exclude=f),
+            baseline_count=max(1, count_open(f, original)),
+        )
+        st.suggested.add(text_hash(suggested))
+    failed = set(result.failed_ids) & set(by_id)
+    for i in items:
+        if i["id"] not in issued and i["id"] not in failed:
+            st.passed.add(text_hash(i["text"]))
+    return failed
+
+
+async def _run(job: dict, settings: Settings, engine, deadline: float) -> tuple[int, str | None]:
+    """남은 문구를 batch_size씩 검수하고 배치마다 상태에 반영. (검수 못 한 수, 마지막 오류)를 돌려준다."""
+    lock = (settings.home, job["agent"], job["session_id"], job["cwd"])
+    root = load_project_config(Path(job["cwd"])).root
+    with SessionState.locked(*lock) as st:
+        todo = [i for i in job["items"] if not _resolved(st, i)]
+    if engine is None and not settings.server_url and todo:
+        from koux.cli import build_engine
+
+        engine = build_engine(settings, load_project_config(Path(job["cwd"])), quiet=True)
+    bs = max(1, settings.batch_size)
+    unchecked, error = 0, None
+    for k in range(0, len(todo), bs):
+        chunk = todo[k : k + bs]
+        left = deadline - time.monotonic()
+        if left < MIN_CHUNK:
+            unchecked += len(todo) - k
+            error = error or "기한 초과"
+            break
+        try:
+            result = await _audit(chunk, job, settings, engine, left)
+        except Exception as e:  # 서버 다운·타임아웃: 이 배치만 미검수로 두고 다음 배치로
+            unchecked += len(chunk)
+            error = f"{type(e).__name__}: {e}"
+            continue
+        with SessionState.locked(*lock) as st:
+            failed = _apply(st, root, chunk, result)
+        unchecked += len(failed)
+    return unchecked, error
+
+
 def process(path: Path, settings: Settings, engine=None, timeout: float | None = None) -> bool:
-    """작업 하나를 처리하고 상태에 반영. 성공 여부 반환."""
+    """작업 하나를 처리하고 상태에 반영. 모든 문구를 검수했는지 반환."""
     job = load_job(path)
     t0 = time.perf_counter()
+    deadline = time.monotonic() + (timeout or settings.hook_timeout)
     try:
-        result = asyncio.run(_audit(job, settings, engine, timeout))
-        error = None
-    except Exception as e:  # 서버 다운·타임아웃 등: 통과(fail-open) 처리용으로 기록만
-        result, error = None, f"{type(e).__name__}: {e}"
-    root = load_project_config(Path(job["cwd"])).root
+        unchecked, error = asyncio.run(_run(job, settings, engine, deadline))
+    except Exception as e:
+        unchecked, error = len(job["items"]), f"{type(e).__name__}: {e}"
     with SessionState.locked(settings.home, job["agent"], job["session_id"], job["cwd"]) as st:
         j = st.jobs.get(job["job_id"])
-        if result is None:
-            if j:
-                j.status, j.error = "failed", error
-        else:
-            by_id = {i["id"]: i for i in job["items"]}
-            issued = set()
-            for iss in result.issues:
-                src = by_id.get(iss.id)
-                if not src or iss.original != src["text"]:  # 보낸 문구와 다른 응답은 버린다
-                    continue
-                issued.add(iss.id)
-                original = src["text"]
-                suggested = clean(iss.suggested, MAX_SUGGESTED)
-                f = Path(src["file"])
-                count = count_open(f, original)
-                key = PendingIssue.make_key(str(f), original)
-                st.pending[key] = PendingIssue(
-                    key=key, file=str(f), line=src.get("line") or 0, original=original, suggested=suggested,
-                    reason=clean(iss.reason, MAX_REASON), refs=find_references(root, original, exclude=f), baseline_count=max(1, count),
-                )
-                st.suggested.add(text_hash(suggested))
-            failed = set(result.failed_ids)
-            for i in job["items"]:
-                if i["id"] not in issued and i["id"] not in failed:
-                    st.passed.add(text_hash(i["text"]))
-            if j:
-                j.status = "failed" if failed else "done"
-                j.error = f"{len(failed)}건 검수 실패" if failed else None
-    hook_log(settings, f"job {job['job_id']} {'ok' if result else 'fail'} {time.perf_counter() - t0:.1f}s {error or ''}")
-    return result is not None and not result.failed_ids
+        if j:
+            j.status = "failed" if unchecked else "done"
+            j.error = f"{unchecked}건 검수 실패" + (f" ({error})" if error else "") if unchecked else None
+    hook_log(settings, f"job {job['job_id']} unchecked={unchecked} {time.perf_counter() - t0:.1f}s {error or ''}")
+    return not unchecked
 
 
 def main() -> None:
