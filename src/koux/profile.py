@@ -39,6 +39,10 @@ _COMMON = set(
 )
 
 
+class ProfileError(RuntimeError):
+    """프로필을 만들 수 없음(모델에 닿지 않는 등)."""
+
+
 def speech_style(text: str) -> str | None:
     """종결어미로 본 말투. '~세요'는 해요체·합쇼체 화면 모두 쓰므로 판정하지 않는다."""
     s = text.strip().rstrip(_TRAIL)
@@ -156,6 +160,9 @@ async def build_profile(root: Path, cfg: ProjectConfig, engine, settings: Settin
     items = [CopyItem(id=str(i), text=t, component_type=ComponentType.AUTO) for i, t in enumerate(sample)]
     outs, _ = await engine.run(items, judge_tone, verify=True)
     judged = [o for o in outs if not o.fallback_reason]
+    if not judged:
+        reasons = {(o.fallback_reason or "").split(":")[0] for o in outs}
+        raise ProfileError("모델에 연결하지 못했어요" if "model_unavailable" in reasons else f"표본 검수에 모두 실패했어요 ({', '.join(sorted(reasons))})")
     q = sum(not o.changed for o in judged) / len(judged) if judged else 0.0
     quality = round(min(1.0, q / (1 - settings.profile_fp)), 2)
 

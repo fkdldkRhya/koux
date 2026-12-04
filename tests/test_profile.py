@@ -93,3 +93,17 @@ async def test_term_candidates_only_from_counted_list(tmp_path, settings, glossa
     p = await build_profile(r, load_project_config(r), Engine(adapter(terms=["레이저 커팅", "절삭"]), glossary, settings), settings)
     terms = {c["term"]: c for c in p["term_candidates"]}
     assert set(terms) == {"레이저 커팅"} and terms["레이저 커팅"]["files"] == 3 and terms["레이저 커팅"]["count"] == 18
+
+
+async def test_unreachable_model_raises(tmp_path, settings, glossary):
+    import pytest
+
+    from koux.adapters.base import AdapterError
+    from koux.profile import ProfileError
+
+    def down(messages):
+        raise AdapterError("connection refused")
+
+    r = make_repo(tmp_path, {f"src/P{k}.tsx": jsx(HAEYO[k * 5 : k * 5 + 5]) for k in range(4)})
+    with pytest.raises(ProfileError, match="모델에 연결하지 못했어요"):
+        await build_profile(r, load_project_config(r), Engine(FakeAdapter(down), glossary, settings), settings)

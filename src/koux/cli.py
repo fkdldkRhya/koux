@@ -16,7 +16,8 @@ from koux.config import Settings
 from koux.engine import Engine
 from koux.evalrun import THRESHOLDS, run_eval
 from koux.glossary import load_glossary, merge_glossary
-from koux.projectcfg import ProjectConfig, effective_tone, load_project_config, project_overrides
+from koux.profile import ProfileError, build_profile
+from koux.projectcfg import CONFIG_NAME, FOLLOW_STRONG, FOLLOW_WEAK, ProjectConfig, write_auto_block, effective_tone, load_project_config, project_overrides
 from koux.recorder import Recorder
 from koux.types import ComponentType, Tone
 from koux.ui.console import make_console
@@ -249,6 +250,7 @@ def install(
     user: bool = typer.Option(False, "--user", help="프로젝트 대신 사용자 전역 설정에 설치"),
     server: str | None = typer.Option(None, "--server", help="팀 서버 URL (예: http://192.168.0.12:8000). 생략하면 로컬 stdio"),
     project: Path = typer.Option(Path("."), "--project", help="설치할 프로젝트 경로"),
+    no_profile: bool = typer.Option(False, "--no-profile", help="설치 후 저장소 관례 분석(koux init)을 건너뜀"),
 ) -> None:
     """설치된 코딩 에이전트에 koux MCP·훅·규칙을 등록한다 (기존 설정은 병합, .koux.bak 백업)."""
     from koux.install import ALL_AGENTS, VERIFIED, detect_agents, install_agent
@@ -281,6 +283,77 @@ def install(
     con.print(tbl)
     if not server:
         con.print("[dim]훅은 이 컴퓨터의 Ollama로 직접 검수합니다. 팀 서버를 쓰려면 KOUX_SERVER_URL·KOUX_CLIENT_KEY를 설정하세요.[/]")
+    if not no_profile and not user:
+        con.print("[dim]저장소 문구 관례를 분석해요 (약 2분, --no-profile로 생략)…[/]")
+        try:
+            root, prof = _make_profile(project, None)
+            write_auto_block(root / CONFIG_NAME, prof)
+            _print_profile(con, prof, root)
+        except Exception as e:  # 모델이 없어도 설치는 성공: 나중에 koux init
+            con.print(f"[yellow]관례 분석을 건너뛰었어요 ({escape(str(e))}). 나중에 koux init을 실행하세요.[/]")
+
+
+def _stage(f: float) -> str:
+    return "[green]강하게[/]" if f >= FOLLOW_STRONG else "[yellow]약하게[/]" if f >= FOLLOW_WEAK else "[dim]무시[/]"
+
+
+def _print_profile(con, prof: dict, root: Path) -> None:
+    if prof.get("insufficient"):
+        con.print(f"[yellow]문구가 {prof['strings']}개뿐이라 관례를 정하지 않아요. 기본 가이드로 검수합니다.[/]")
+        return
+    tbl = Table(box=box.ROUNDED, border_style="#8B5CF6", title=f"koux profile · {escape(str(root))}", title_justify="left",
+                caption=f"문구 {prof['strings']}개 · 품질 {prof['quality']:.2f} (표본 중 고칠 것 없는 비율, 모델 오탐 보정)")
+    for col in ("축", "주된 값", "일관성", "따라갈 정도", "단계"):
+        tbl.add_column(col)
+    t = prof.get("tone")
+    if t:
+        tbl.add_row("말투", t["value"], f"{t['consistency']:.2f}", f"{t['follow']:.2f}", _stage(t["follow"]))
+    for word, f in (prof.get("words") or {}).items():
+        tbl.add_row("단어", escape(word), "", f"{f:.2f}", _stage(f))
+    con.print(tbl)
+    terms = prof.get("term_candidates") or []
+    if terms:
+        con.print("보호할 용어 후보: " + ", ".join(f"{escape(c['term'])}({c['files']}파일·{c['count']}회)" for c in terms))
+        con.print("[dim]확정하려면 .koux.yaml 위쪽 terms에 옮기고, 빼려면 ignore_terms에 적으세요.[/]")
+
+
+def _make_profile(path: Path, model: str | None) -> tuple[Path, dict]:
+    settings = load_settings(model)
+    project = load_project_config(path)
+    engine = build_engine(settings, None, quiet=True)  # 이전 auto 값에 끌려가지 않게 기본 상태로 판정
+    return project.root, asyncio.run(build_profile(project.root, project, engine, settings))
+
+
+@app.command()
+def init(
+    path: Path = typer.Argument(Path("."), help="저장소 경로"),
+    model: str | None = typer.Option(None, "--model", "-m", help=MODEL_HELP),
+) -> None:
+    """저장소의 기존 문구를 분석해 .koux.yaml의 auto: 블록을 만든다 (위쪽 설정은 그대로)."""
+    con = make_console()
+    try:
+        root, prof = _make_profile(path, model)
+    except ProfileError as e:
+        con.print(f"[red]{escape(str(e))}[/]")
+        raise typer.Exit(1)
+    write_auto_block(root / CONFIG_NAME, prof)
+    _print_profile(con, prof, root)
+    con.print(f"[green]{escape(str(root / CONFIG_NAME))}에 저장했어요.[/]")
+
+
+@app.command("profile")
+def profile_cmd(
+    path: Path = typer.Argument(Path("."), help="저장소 경로"),
+    model: str | None = typer.Option(None, "--model", "-m", help=MODEL_HELP),
+) -> None:
+    """저장소의 말투·단어 관례와 점수를 보여 준다 (파일은 바꾸지 않음)."""
+    con = make_console()
+    try:
+        root, prof = _make_profile(path, model)
+    except ProfileError as e:
+        con.print(f"[red]{escape(str(e))}[/]")
+        raise typer.Exit(1)
+    _print_profile(con, prof, root)
 
 
 @app.command()

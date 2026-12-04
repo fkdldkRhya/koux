@@ -8,6 +8,7 @@ from pydantic import BaseModel
 from koux.types import Tone
 
 CONFIG_NAME = ".koux.yaml"
+AUTO_MARKER = "# --- koux auto: 아래는 `koux init`이 생성합니다. 수정은 위쪽에 하세요 ---"
 
 
 MAX_TERMS = 30  # 팀 서버의 overrides 크기 제한 안에 들어가게
@@ -80,6 +81,19 @@ def project_overrides(cfg: ProjectConfig) -> dict | None:
     if project:
         out["project"] = project
     return out or None
+
+
+def write_auto_block(path: Path, auto: dict) -> None:
+    """표시줄 아래 auto: 블록만 통째로 바꾼다. 위쪽(사람이 쓴 설정·주석)은 다시 직렬화하지 않고 그대로 둔다."""
+    path = Path(path)
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    upper = text.split(AUTO_MARKER, 1)[0] if AUTO_MARKER in text else text
+    if upper and not upper.endswith("\n"):
+        upper += "\n"
+    if upper and AUTO_MARKER not in text:
+        upper += "\n"
+    block = yaml.safe_dump({"auto": auto}, allow_unicode=True, sort_keys=False, default_flow_style=None, width=1000)
+    path.write_text(upper + AUTO_MARKER + "\n" + block, encoding="utf-8")
 
 
 def load_project_config(start: Path) -> ProjectConfig:
