@@ -1,0 +1,73 @@
+import io
+import json
+
+import pytest
+from rich.console import Console
+
+from koux.recorder import Recorder
+from koux.trace import Trace
+from koux.types import ItemOutcome
+
+
+@pytest.fixture
+def trace_outcomes():
+    t = Trace(client="abcd", tool="audit")
+    t.add("assemble", messages=[{"role": "system", "content": "SYSTEM_PROMPT_MARK"}])
+    t.add("call", raw="RAW_MARK")
+    outs = [
+        ItemOutcome(id="1", original="이 줄을 뺍니다", polished="줄 삭제", changed=True, reason="버튼은 명사형"),
+        ItemOutcome(id="2", original="이메일", polished="이메일", changed=False),
+    ]
+    return t, outs
+
+
+def _run(level, trace_outcomes, path=None):
+    out = io.StringIO()
+    Recorder(level, Console(file=out, width=200), path).emit(*trace_outcomes)
+    return out.getvalue()
+
+
+def test_quiet_prints_nothing_for_requests(trace_outcomes):
+    assert _run("quiet", trace_outcomes) == ""
+
+
+def test_info_one_line(trace_outcomes):
+    s = _run("info", trace_outcomes)
+    assert s.count("\n") == 1 and "→ 1건 수정" in s and "abcd" in s and "audit" in s
+
+
+def test_info_hides_item_diff(trace_outcomes):
+    assert "이 줄을 뺍니다" not in _run("info", trace_outcomes)
+
+
+def test_debug_shows_item_diff(trace_outcomes):
+    s = _run("debug", trace_outcomes)
+    assert "이 줄을 뺍니다" in s and "줄 삭제" in s and "버튼은 명사형" in s
+    assert "SYSTEM_PROMPT_MARK" not in s
+
+
+def test_trace_shows_prompt_and_raw(trace_outcomes):
+    s = _run("trace", trace_outcomes)
+    assert "SYSTEM_PROMPT_MARK" in s and "RAW_MARK" in s
+
+
+def test_jsonl_written(tmp_path, trace_outcomes):
+    p = tmp_path / "logs" / "k.jsonl"
+    _run("quiet", trace_outcomes, p)
+    rec = json.loads(p.read_text().splitlines()[0])
+    assert rec["client"] == "abcd" and rec["outcomes"][0]["polished"] == "줄 삭제"
+    assert rec["request_id"] and isinstance(rec["steps"], list)
+
+
+def test_polish_summary_shows_text():
+    t = Trace(client="local", tool="polish")
+    s = io.StringIO()
+    Recorder("info", Console(file=s, width=200), None).emit(t, [ItemOutcome(id="1", original="이 줄을 뺍니다", polished="줄 삭제", changed=True)])
+    assert '"이 줄을 뺍니다" → "줄 삭제"' in s.getvalue()
+
+
+def test_fallback_warns_in_info():
+    t = Trace(client="local", tool="audit")
+    s = io.StringIO()
+    Recorder("info", Console(file=s, width=200), None).emit(t, [ItemOutcome(id="1", original="가", polished="가", changed=False, fallback_reason="model_unavailable: x")])
+    assert "폴백" in s.getvalue()
