@@ -1,0 +1,53 @@
+"""OpenAI 호환 /chat/completions 백엔드 (Ollama, mlx_lm.server, vLLM, 클라우드 API)."""
+
+import httpx
+
+from koux.adapters.base import AdapterError, ModelAdapter
+from koux.config import Settings
+
+
+class OpenAICompatAdapter(ModelAdapter):
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self.base_url = settings.base_url.rstrip("/")
+        self.model = settings.model
+        self.name = f"openai_compat:{self.model}"
+        self._json_mode_ok = True
+        headers = {"Authorization": f"Bearer {settings.api_base_key}"} if settings.api_base_key else {}
+        self._client = httpx.AsyncClient(headers=headers, timeout=settings.request_timeout)
+
+    async def generate(
+        self, messages: list[dict], *, temperature: float, max_tokens: int, json_mode: bool = False
+    ) -> str:
+        body = {"model": self.model, "messages": messages, "temperature": temperature, "max_tokens": max_tokens}
+        use_json = json_mode and self._json_mode_ok
+        if use_json:
+            body["response_format"] = {"type": "json_object"}
+        try:
+            r = await self._client.post(f"{self.base_url}/chat/completions", json=body)
+            if use_json and 400 <= r.status_code < 500:
+                self._json_mode_ok = False
+                body.pop("response_format")
+                r = await self._client.post(f"{self.base_url}/chat/completions", json=body)
+        except httpx.HTTPError as e:
+            raise AdapterError(f"{type(e).__name__}: {e}") from e
+        if r.status_code >= 400:
+            raise AdapterError(f"HTTP {r.status_code}: {r.text[:200]}")
+        try:
+            return r.json()["choices"][0]["message"]["content"] or ""
+        except (ValueError, KeyError, IndexError) as e:
+            raise AdapterError(f"응답 형식 오류: {r.text[:200]}") from e
+
+    async def health(self) -> tuple[bool, str]:
+        try:
+            r = await self._client.get(f"{self.base_url}/models", timeout=5)
+            r.raise_for_status()
+            ids = [m.get("id") for m in r.json().get("data", [])]
+        except (httpx.HTTPError, ValueError):
+            return False, f"모델 서버에 연결할 수 없어요 ({self.base_url}). 예: ollama serve"
+        if self.model not in ids:
+            return False, f"모델 없음: {self.model} — 예: ollama pull {self.model}"
+        return True, "연결됨"
+
+    async def close(self) -> None:
+        await self._client.aclose()
