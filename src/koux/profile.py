@@ -126,7 +126,8 @@ def _term_pool(occ: list[tuple[str, str]]) -> dict[str, tuple[int, int]]:
             count[g] += 1
             files[g].add(f)
     ok = {g: (n, len(files[g])) for g, n in count.items()
-          if n >= TERM_MIN_COUNT and len(files[g]) >= TERM_MIN_FILES and not set(g.split()) <= _COMMON and not g.isdigit()}
+          if n >= TERM_MIN_COUNT and len(files[g]) >= TERM_MIN_FILES and not set(g.split()) <= _COMMON and not g.isdigit()
+          and not any(re.fullmatch(r"[a-z0-9-]+", w) for w in g.split())}  # 소문자 영문은 코드(td, class)다
     return dict(sorted(ok.items(), key=lambda kv: -kv[1][0])[:TERM_POOL])
 
 

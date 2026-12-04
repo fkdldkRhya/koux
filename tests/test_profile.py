@@ -122,3 +122,13 @@ def test_sample_follows_where_copy_lives():
     strings = [(f"메시지 {i}", "messages.ts") for i in range(60)] + [(f"서버 {i}", f"api/{i}.ts") for i in range(20)]
     picked = _sample(strings, 40)
     assert sum(t.startswith("메시지") for t in picked) >= 25
+
+
+def test_term_pool_drops_lowercase_code_words():
+    """템플릿 문자열 속 HTML(td, class)은 용어가 아니다. 대문자가 있는 영문(EMMA, PCB)과 한글은 남긴다."""
+    from koux.profile import _term_pool
+
+    occ = [(f'<td class="x">EMMA 판넬 {i}</td>', f"f{i % 3}.ts") for i in range(6)]
+    pool = _term_pool(occ)
+    assert "판넬" in pool and "EMMA" in pool
+    assert not any(g in pool for g in ("td", "class", "td class"))
