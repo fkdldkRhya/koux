@@ -93,3 +93,12 @@ def test_stop_warns_about_items_still_running(repo, settings, monkeypatch):
     monkeypatch.setattr(core, "STOP_BUDGET", 0.3)
     d = core.handle_stop(StopEvent("claude", "s1", repo, False), settings)
     assert not d.block and "4건" in d.message and "검수하지 못" in d.message
+
+
+def test_same_file_via_symlink_is_not_audited_twice(repo, settings, monkeypatch, tmp_path):
+    link = tmp_path / "link"
+    link.symlink_to(repo)  # macOS의 /var → /private/var 처럼 같은 파일이 두 경로로 들어온다
+    monkeypatch.setattr(core, "spawn_worker", lambda jp: None)
+    core.handle_edit(EditEvent("claude", "s1", link, [EditedFile(link / "A.tsx", None)]), settings)
+    core.handle_edit(EditEvent("claude", "s1", link, [EditedFile(repo / "A.tsx", None)]), settings)
+    assert len(state(settings, link).jobs) == 1

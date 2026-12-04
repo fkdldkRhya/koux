@@ -69,8 +69,9 @@ def deliver_ready(st: SessionState) -> str | None:
 
 
 def _abs(path: Path, cwd: Path) -> Path:
+    """실제 경로로 정규화: 심볼릭 링크(/var → /private/var)로 같은 파일이 두 번 검수되지 않게."""
     path = Path(path)
-    return path if path.is_absolute() else Path(cwd) / path
+    return (path if path.is_absolute() else Path(cwd) / path).resolve()
 
 
 def handle_edit(ev: EditEvent, settings: Settings, deliver: bool = True) -> str | None:
