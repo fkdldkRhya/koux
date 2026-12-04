@@ -1,0 +1,80 @@
+{"id": "g01", "text": "공동인증서는 1년마다 갱신해야 합니다.", "component_type": "tooltip", "tone": "formal", "label": "keep", "expected": "공동인증서는 1년마다 갱신해야 합니다."}
+{"id": "g02", "text": "엑셀 파일 3행에 필수 값이 비어 있습니다. 값을 입력한 뒤 다시 업로드하세요.", "component_type": "error", "tone": "b2b", "label": "keep", "expected": "엑셀 파일 3행에 필수 값이 비어 있습니다. 값을 입력한 뒤 다시 업로드하세요.", "context": "물류 관리자 대량 등록"}
+{"id": "g03", "text": "{amount}원을 이체했습니다.", "component_type": "toast", "tone": "formal", "label": "keep", "expected": "{amount}원을 이체했습니다."}
+{"id": "g04", "text": "%s 파일의 형식은 지원되지 않습니다.", "component_type": "error", "tone": "friendly", "label": "change"}
+{"id": "g05", "text": "이 기기를 집에서 삭제할까요?", "component_type": "modal_title", "tone": "friendly", "label": "keep", "expected": "이 기기를 집에서 삭제할까요?", "context": "스마트홈 기기 설정"}
+{"id": "g06", "text": "고객님의 진료 기록은 안전하게 보관되어집니다.", "component_type": "general", "tone": "formal", "label": "change"}
+{"id": "g07", "text": "여기에 도시 이름을 입력하세요...", "component_type": "placeholder", "tone": "friendly", "label": "change"}
+{"id": "g08", "text": "환전 신청이 접수됐어요. 수령일 전날 알림을 드릴게요.", "component_type": "toast", "tone": "friendly", "label": "keep", "expected": "환전 신청이 접수됐어요. 수령일 전날 알림을 드릴게요."}
+{"id": "g09", "text": "지금 바로 결제를 진행하세요!", "component_type": "button", "tone": "friendly", "label": "change"}
+{"id": "g10", "text": "이름 또는 사번으로 검색", "component_type": "placeholder", "tone": "friendly", "label": "keep", "expected": "이름 또는 사번으로 검색"}
+{"id": "g11", "text": "귀하가 입력한 생년월일 값은 유효하지 않은 형식으로 판단되었습니다.", "component_type": "error", "tone": "friendly", "label": "change", "context": "병원 예약 시 생년월일 입력"}
+{"id": "g12", "text": "출발 3일 전까지는 수수료 없이 취소할 수 있어요.", "component_type": "general", "tone": "friendly", "label": "keep", "expected": "출발 3일 전까지는 수수료 없이 취소할 수 있어요.", "context": "항공권 예약 확인 화면"}
+{"id": "g13", "text": "에어컨을 26도로 맞췄어요.", "component_type": "toast", "tone": "friendly", "label": "keep", "expected": "에어컨을 26도로 맞췄어요."}
+{"id": "g14", "text": "<b>자동 결제</b> 기능을 활성화하는 것을 통해 매달 편리하게 결제가 가능합니다.", "component_type": "tooltip", "tone": "friendly", "label": "change"}
+{"id": "g15", "text": "예약 내역이 존재하지 않습니다.", "component_type": "empty_state", "tone": "friendly", "label": "change"}
+{"id": "g16", "text": "API 키 재발급", "component_type": "modal_title", "tone": "b2b", "label": "keep", "expected": "API 키 재발급"}
+{"id": "g17", "text": "거래처명을 입력해 주세요...", "component_type": "placeholder", "tone": "b2b", "label": "change"}
+{"id": "g18", "text": "당신의 예약이 취소되면 환불은 영업일 기준 3일 이내에 처리됩니다.", "component_type": "modal_body", "tone": "friendly", "label": "change"}
+{"id": "g19", "text": "와! 리포트가 완성됐어요 🎉", "component_type": "toast", "tone": "b2b", "label": "change"}
+{"id": "g20", "text": "정말로 당신의 계정을 탈퇴하시겠습니까?", "component_type": "modal_title", "tone": "friendly", "label": "change"}
+{"id": "g21", "text": "운송장 번호 복사", "component_type": "tooltip", "tone": "friendly", "label": "keep", "expected": "운송장 번호 복사"}
+{"id": "g22", "text": "네트워크 에러가 발생하였습니다. 에러 코드: 0x80040", "component_type": "error", "tone": "friendly", "label": "change"}
+{"id": "g23", "text": "{name}님에게 초대장을 보냈어요.", "component_type": "toast", "tone": "friendly", "label": "keep", "expected": "{name}님에게 초대장을 보냈어요."}
+{"id": "g24", "text": "선택하신 사용자들의 권한이 관리자에 의해 변경될 것입니다.", "component_type": "modal_body", "tone": "b2b", "label": "change"}
+{"id": "g25", "text": "<b>즐겨찾기</b>에 추가하면 홈 화면에서 바로 볼 수 있어요.", "component_type": "tooltip", "tone": "friendly", "label": "keep", "expected": "<b>즐겨찾기</b>에 추가하면 홈 화면에서 바로 볼 수 있어요."}
+{"id": "g26", "text": "에러가 났어요 ㅠㅠ 다시 해 볼래요?", "component_type": "error", "tone": "b2b", "label": "change"}
+{"id": "g27", "text": "보호자 연락처", "component_type": "label", "tone": "friendly", "label": "keep", "expected": "보호자 연락처"}
+{"id": "g28", "text": "이번 주에 예정된 진료가 없어요. 필요하면 아래에서 바로 예약해 보세요.", "component_type": "empty_state", "tone": "friendly", "label": "keep", "expected": "이번 주에 예정된 진료가 없어요. 필요하면 아래에서 바로 예약해 보세요."}
+{"id": "g29", "text": "내역 없음", "component_type": "empty_state", "tone": "formal", "label": "change", "context": "카드 이용 내역 조회"}
+{"id": "g30", "text": "온도가 변경되었습니다.", "component_type": "toast", "tone": "friendly", "label": "change", "context": "스마트홈 보일러 제어"}
+{"id": "g31", "text": "거실 조명을 한 번에 끌 수 있어요.", "component_type": "tooltip", "tone": "friendly", "label": "keep", "expected": "거실 조명을 한 번에 끌 수 있어요."}
+{"id": "g32", "text": "예: 010-1234-5678", "component_type": "placeholder", "tone": "friendly", "label": "keep", "expected": "예: 010-1234-5678"}
+{"id": "g33", "text": "계좌 비밀번호를 5회 잘못 입력하면 이체가 제한됩니다. 남은 입력 횟수는 2회입니다.", "component_type": "modal_body", "tone": "formal", "label": "keep", "expected": "계좌 비밀번호를 5회 잘못 입력하면 이체가 제한됩니다. 남은 입력 횟수는 2회입니다.", "context": "은행 이체 비밀번호 입력"}
+{"id": "g34", "text": "사용자가 잘못된 비밀번호를 입력했습니다.", "component_type": "error", "tone": "friendly", "label": "change"}
+{"id": "g35", "text": "여기를 클릭하여 당신의 프로필을 편집할 수 있습니다.", "component_type": "tooltip", "tone": "friendly", "label": "change"}
+{"id": "g36", "text": "데이터가 없습니다.", "component_type": "empty_state", "tone": "friendly", "label": "change", "context": "단어장 목록"}
+{"id": "g37", "text": "예약 변경", "component_type": "button", "tone": "friendly", "label": "keep", "expected": "예약 변경"}
+{"id": "g38", "text": "알림 설정에 대한 변경 사항을 저장하시겠습니까?", "component_type": "modal_title", "tone": "friendly", "label": "change"}
+{"id": "g39", "text": "진료 예약 내역은 문자로도 안내해 드립니다.", "component_type": "general", "tone": "formal", "label": "keep", "expected": "진료 예약 내역은 문자로도 안내해 드립니다."}
+{"id": "g40", "text": "이메일 주소를 입력해 주세요", "component_type": "label", "tone": "friendly", "label": "change"}
+{"id": "g41", "text": "도착 예정 시간", "component_type": "label", "tone": "friendly", "label": "keep", "expected": "도착 예정 시간"}
+{"id": "g42", "text": "출고 지시서 {count}건 생성됨", "component_type": "toast", "tone": "b2b", "label": "keep", "expected": "출고 지시서 {count}건 생성됨"}
+{"id": "g43", "text": "예: 제주도, 오사카", "component_type": "placeholder", "tone": "friendly", "label": "keep", "expected": "예: 제주도, 오사카", "context": "여행지 검색창"}
+{"id": "g44", "text": "이미 마감된 항공편이에요. 다른 시간대의 항공편을 선택해 주세요.", "component_type": "error", "tone": "friendly", "label": "keep", "expected": "이미 마감된 항공편이에요. 다른 시간대의 항공편을 선택해 주세요."}
+{"id": "g45", "text": "진료 예약이 성공적으로 완료되었습니다!", "component_type": "toast", "tone": "friendly", "label": "change"}
+{"id": "g46", "text": "정산 주기", "component_type": "label", "tone": "b2b", "label": "keep", "expected": "정산 주기"}
+{"id": "g47", "text": "예약을 확인하세요.", "component_type": "button", "tone": "friendly", "label": "change"}
+{"id": "g48", "text": "다음 단계로 이동합니다", "component_type": "button", "tone": "friendly", "label": "change"}
+{"id": "g49", "text": "입력하신 주민등록번호가 본인 확인 정보와 일치하지 않습니다. 번호를 확인한 뒤 다시 입력해 주십시오.", "component_type": "error", "tone": "formal", "label": "keep", "expected": "입력하신 주민등록번호가 본인 확인 정보와 일치하지 않습니다. 번호를 확인한 뒤 다시 입력해 주십시오."}
+{"id": "g50", "text": "저장된 여행지 없음", "component_type": "empty_state", "tone": "friendly", "label": "change"}
+{"id": "g51", "text": "결제 수단을 변경할까요?", "component_type": "modal_title", "tone": "friendly", "label": "keep", "expected": "결제 수단을 변경할까요?"}
+{"id": "g52", "text": "이 버튼은 장바구니에 상품을 추가하는 데 사용됩니다.", "component_type": "tooltip", "tone": "friendly", "label": "change"}
+{"id": "g53", "text": "인증 시간이 지났어요. 인증번호를 다시 받아 주세요.", "component_type": "error", "tone": "friendly", "label": "keep", "expected": "인증 시간이 지났어요. 인증번호를 다시 받아 주세요."}
+{"id": "g54", "text": "본 앱은 사용자의 위치 정보를 수집하게 됩니다.", "component_type": "general", "tone": "friendly", "label": "change"}
+{"id": "g55", "text": "쿠폰 적용", "component_type": "button", "tone": "friendly", "label": "keep", "expected": "쿠폰 적용"}
+{"id": "g56", "text": "당신의 세션이 만료되었습니다.", "component_type": "error", "tone": "formal", "label": "change"}
+{"id": "g57", "text": "출발일", "component_type": "label", "tone": "friendly", "label": "keep", "expected": "출발일"}
+{"id": "g58", "text": "선호하는 언어를 선택하세요", "component_type": "label", "tone": "friendly", "label": "change"}
+{"id": "g59", "text": "레벨 {level} 보상을 받으려면 가방에 빈칸이 하나 이상 필요해요. 아이템을 정리한 뒤 다시 시도해 주세요.", "component_type": "modal_body", "tone": "friendly", "label": "keep", "expected": "레벨 {level} 보상을 받으려면 가방에 빈칸이 하나 이상 필요해요. 아이템을 정리한 뒤 다시 시도해 주세요."}
+{"id": "g60", "text": "이 기능은 프리미엄 회원에 의해서만 사용될 수 있습니다.", "component_type": "general", "tone": "friendly", "label": "change"}
+{"id": "g61", "text": "검색 결과가 없어요. 철자를 확인하거나 다른 도시 이름으로 검색해 보세요.", "component_type": "empty_state", "tone": "friendly", "label": "keep", "expected": "검색 결과가 없어요. 철자를 확인하거나 다른 도시 이름으로 검색해 보세요."}
+{"id": "g62", "text": "연차 신청을 회수하면 결재선에 있는 분들에게도 알림이 가요. 회수할까요?", "component_type": "modal_body", "tone": "friendly", "label": "keep", "expected": "연차 신청을 회수하면 결재선에 있는 분들에게도 알림이 가요. 회수할까요?", "context": "인사 시스템 휴가 신청 내역"}
+{"id": "g63", "text": "{count}개의 파일들이 업로드되었습니다.", "component_type": "toast", "tone": "friendly", "label": "change"}
+{"id": "g64", "text": "송금했어요! 😊", "component_type": "toast", "tone": "formal", "label": "change"}
+{"id": "g65", "text": "검색어를 입력하십시오", "component_type": "placeholder", "tone": "friendly", "label": "change"}
+{"id": "g66", "text": "택배 송장이 시스템에 의해 생성되었습니다.", "component_type": "toast", "tone": "friendly", "label": "change"}
+{"id": "g67", "text": "아직 담은 강의가 없어요. 관심 있는 강의를 찾아 장바구니에 담아 보세요.", "component_type": "empty_state", "tone": "friendly", "label": "keep", "expected": "아직 담은 강의가 없어요. 관심 있는 강의를 찾아 장바구니에 담아 보세요."}
+{"id": "g68", "text": "수강 신청을 마쳤어요. 개강일에 알림을 보내 드릴게요.", "component_type": "toast", "tone": "friendly", "label": "keep", "expected": "수강 신청을 마쳤어요. 개강일에 알림을 보내 드릴게요."}
+{"id": "g69", "text": "등록된 창고가 없습니다. 오른쪽 위 창고 추가를 눌러 첫 창고를 등록하세요.", "component_type": "empty_state", "tone": "b2b", "label": "keep", "expected": "등록된 창고가 없습니다. 오른쪽 위 창고 추가를 눌러 첫 창고를 등록하세요."}
+{"id": "g70", "text": "배송지 우편번호를 찾지 못했어요. 도로명 주소로 다시 검색해 주세요.", "component_type": "error", "tone": "friendly", "label": "keep", "expected": "배송지 우편번호를 찾지 못했어요. 도로명 주소로 다시 검색해 주세요."}
+{"id": "g71", "text": "{name}님의 요청에 대한 승인이 완료되었습니다. 결과는 이메일을 통해 전달될 예정입니다.", "component_type": "modal_body", "tone": "friendly", "label": "change"}
+{"id": "g72", "text": "새 기사는 매일 아침 7시에 올라와요.", "component_type": "general", "tone": "friendly", "label": "keep", "expected": "새 기사는 매일 아침 7시에 올라와요."}
+{"id": "g73", "text": "다음 문제", "component_type": "button", "tone": "friendly", "label": "keep", "expected": "다음 문제"}
+{"id": "g74", "text": "송장을 출력합니다.", "component_type": "button", "tone": "b2b", "label": "change"}
+{"id": "g75", "text": "이 작업은 되돌릴 수 없습니다. 계속 진행하시겠습니까?", "component_type": "modal_body", "tone": "friendly", "label": "change", "context": "게임 캐릭터 초기화"}
+{"id": "g76", "text": "오류가 발생했습니다.", "component_type": "error", "tone": "friendly", "label": "change", "context": "택배 반품 신청 제출"}
+{"id": "g77", "text": "보험금 청구를 취소할래요?", "component_type": "modal_title", "tone": "formal", "label": "change"}
+{"id": "g78", "text": "카드 한도를 초과해 결제하지 못했어요. 다른 카드를 선택하거나 한도를 확인해 주세요.", "component_type": "error", "tone": "friendly", "label": "keep", "expected": "카드 한도를 초과해 결제하지 못했어요. 다른 카드를 선택하거나 한도를 확인해 주세요."}
+{"id": "g79", "text": "당신은 아직 수강 중인 강의가 없습니다.", "component_type": "empty_state", "tone": "friendly", "label": "change"}
+{"id": "g80", "text": "진료 예약을 취소하면 같은 시간대로 다시 예약하기 어려울 수 있어요. 그래도 취소할까요?", "component_type": "modal_body", "tone": "friendly", "label": "keep", "expected": "진료 예약을 취소하면 같은 시간대로 다시 예약하기 어려울 수 있어요. 그래도 취소할까요?", "context": "병원 예약 상세 화면"}

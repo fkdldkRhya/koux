@@ -26,7 +26,7 @@ def leaked(name: str) -> list[str]:
     return [r["id"] for r in rows(name) if r["text"] in corpus]
 
 
-@pytest.mark.parametrize("name", ["holdout.jsonl", "final.jsonl"])
+@pytest.mark.parametrize("name", ["holdout.jsonl", "final.jsonl", "final2.jsonl"])
 def test_eval_sets_have_no_prompt_leak(name):
     assert leaked(name) == []
 
@@ -35,12 +35,12 @@ def test_dev_evalset_leak_is_detected():  # 검사 자체가 동작하는지: �
     assert len(leaked("evalset.jsonl")) >= 20
 
 
-@pytest.mark.parametrize("name", ["holdout.jsonl", "final.jsonl"])
+@pytest.mark.parametrize("name", ["holdout.jsonl", "final.jsonl", "final2.jsonl"])
 @pytest.mark.parametrize("label", ["keep", "change"])
 def test_eval_set_size(name, label):
     assert sum(r["label"] == label for r in rows(name)) >= 30
 
 
-@pytest.mark.parametrize("name", ["holdout.jsonl", "final.jsonl"])
+@pytest.mark.parametrize("name", ["holdout.jsonl", "final.jsonl", "final2.jsonl"])
 def test_keep_rows_expect_original(name):
     assert all(r.get("expected") == r["text"] for r in rows(name) if r["label"] == "keep")
