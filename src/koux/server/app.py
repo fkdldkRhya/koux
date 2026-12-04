@@ -3,7 +3,7 @@
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.server.auth import StaticTokenVerifier
-from fastmcp.server.dependencies import get_access_token
+from fastmcp.server.dependencies import get_access_token, get_http_request
 from fastmcp.server.middleware import Middleware, MiddlewareContext
 
 from koux import __version__
@@ -20,12 +20,21 @@ INSTRUCTIONS = (
 )
 
 
+MAX_OVERRIDES_BYTES = 16 * 1024
+
+
 def _client() -> str:
     try:
         tok = get_access_token()
     except Exception:
         tok = None
-    return (tok.client_id if tok and tok.client_id else None) or "anon"
+    if tok and tok.client_id:
+        return tok.client_id
+    try:  # 인증 꺼짐: 원격 주소별로 제한 버킷을 나눈다
+        req = get_http_request()
+        return f"ip:{req.client.host}" if req.client else "anon"
+    except Exception:
+        return "stdio"
 
 
 class RateLimitMiddleware(Middleware):
@@ -39,7 +48,13 @@ class RateLimitMiddleware(Middleware):
         return await call_next(context)
 
 
-def check_limits(items: list[CopyItem], settings: Settings) -> str | None:
+def check_limits(items: list[CopyItem], settings: Settings, overrides: dict | None = None) -> str | None:
+    if overrides is not None:
+        import json
+
+        size = len(json.dumps(overrides, ensure_ascii=False).encode())
+        if size > MAX_OVERRIDES_BYTES:
+            return f"glossary_overrides가 너무 큽니다 ({size}B > {MAX_OVERRIDES_BYTES}B)"
     if len(items) > settings.max_items:
         return f"항목이 너무 많습니다 ({len(items)} > {settings.max_items})"
     for i in items:
@@ -64,8 +79,9 @@ def build_server(settings: Settings, engine: Engine) -> FastMCP:
         glossary_overrides: dict | None = None,
     ) -> PolishResult:
         """한국어 UI 문구 하나를 컴포넌트 역할과 톤에 맞게 윤문한다. 이미 자연스러우면 changed=false."""
-        if len(text) > settings.max_chars:
-            raise ToolError(f"문구가 너무 깁니다 ({len(text)}자 > {settings.max_chars})")
+        err = check_limits([CopyItem(id="1", text=text)], settings, glossary_overrides)
+        if err:
+            raise ToolError(err)
         return await engine.polish(text, component_type, tone or settings.default_tone, context, overrides=glossary_overrides, client=_client())
 
     @mcp.tool
@@ -73,7 +89,7 @@ def build_server(settings: Settings, engine: Engine) -> FastMCP:
         items: list[CopyItem], tone: Tone | None = None, glossary_overrides: dict | None = None
     ) -> AuditResult:
         """여러 한국어 UI 문구를 한 번에 검수하고, 수정이 필요한 항목만 issues로 돌려준다."""
-        err = check_limits(items, settings)
+        err = check_limits(items, settings, glossary_overrides)
         if err:
             raise ToolError(err)
         return await engine.audit(items, tone or settings.default_tone, overrides=glossary_overrides, client=_client())

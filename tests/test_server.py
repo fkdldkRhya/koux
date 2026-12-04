@@ -108,8 +108,8 @@ async def test_bad_body_400(http):
         assert (await c.post("/v1/audit", content=b"nope")).status_code == 400
 
 
-async def test_health_no_auth(http):
-    c = http(api_keys=["abcd1234"])
+async def test_health_detailed_when_auth_off(http):
+    c = http()
     async with c:
         r = await c.get("/health")
         assert r.status_code == 200 and r.json()["model"]
@@ -120,3 +120,33 @@ async def test_mcp_endpoint_requires_key(http):
     async with c:
         r = await c.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, headers={"Accept": "application/json, text/event-stream"})
         assert r.status_code == 401
+
+
+async def test_health_minimal_without_key(http):
+    c = http(api_keys=["abcd1234"])
+    async with c:
+        assert (await c.get("/health")).json() == {"status": "ok"}
+        r = await c.get("/health", headers={"Authorization": "Bearer abcd1234"})
+        assert r.json()["model"] and "connected" in r.json()
+
+
+async def test_overrides_too_large_400(http):
+    c = http()
+    async with c:
+        big = {"examples": [{"bad": "가" * 100, "good": "나", "reason": "x"}] * 300}
+        r = await c.post("/v1/audit", json={"items": [{"id": "1", "text": "가"}], "glossary_overrides": big})
+        assert r.status_code == 400
+
+
+async def test_body_too_large_413(http):
+    c = http()
+    async with c:
+        r = await c.post("/v1/audit", content=b"{" + b" " * (2 * 1024 * 1024) + b"}")
+        assert r.status_code == 413
+
+
+async def test_mcp_overrides_too_large(make_server):
+    async with Client(make_server()) as c:
+        big = {"examples": [{"bad": "가" * 100, "good": "나", "reason": "x"}] * 300}
+        with pytest.raises(Exception):
+            await c.call_tool("audit_ui_copies", {"items": [{"id": "1", "text": "가"}], "glossary_overrides": big})
