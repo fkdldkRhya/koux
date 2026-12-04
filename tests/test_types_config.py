@@ -1,0 +1,26 @@
+from koux.config import Settings
+from koux.types import ComponentType, CopyItem, Tone
+
+
+def test_api_keys_comma_parsed(monkeypatch):
+    monkeypatch.setenv("KOUX_API_KEYS", "abcd1234, efgh5678")
+    assert Settings(_env_file=None).api_keys == ["abcd1234", "efgh5678"]
+
+
+def test_defaults(monkeypatch):
+    for k in ("KOUX_MODEL", "KOUX_API_KEYS", "KOUX_LOG_LEVEL", "KOUX_DEFAULT_TONE"):
+        monkeypatch.delenv(k, raising=False)
+    s = Settings(_env_file=None)
+    assert (s.model, s.default_tone, s.rate_limit_per_min, s.log_level) == ("gemma3:12b", Tone.FRIENDLY, 120, "info")
+    assert s.api_keys == []
+    assert (s.batch_size, s.max_repair, s.max_concurrency, s.temperature) == (20, 2, 2, 0.2)
+    assert (s.hook_timeout, s.stop_wait) == (60, 60)
+
+
+def test_copyitem_default_component():
+    assert CopyItem(id="1", text="저장").component_type == ComponentType.GENERAL
+
+
+def test_component_types():
+    assert len(ComponentType) == 11 and ComponentType.AUTO.value == "auto"
+    assert {t.value for t in Tone} == {"friendly", "b2b", "formal"}

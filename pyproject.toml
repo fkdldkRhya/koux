@@ -1,0 +1,38 @@
+[project]
+name = "koux"
+version = "0.1.0"
+description = "한국어 UX 라이팅 하네스 — MCP 서버와 코딩 에이전트 훅"
+readme = "README.md"
+authors = [
+    { name = "fkdldkRhya", email = "fkdldkrhya@hanyang.ac.kr" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "fastmcp==4.2.6",
+    "httpx>=0.29.0",
+    "pydantic>=2.14.4",
+    "pydantic-settings>=2.16.4",
+    "pyyaml>=6.0.4",
+    "rich>=15.0.0",
+    "tomlkit>=0.15.3",
+    "typer>=0.29.3",
+]
+
+[project.scripts]
+koux = "koux.cli:app"
+
+[build-system]
+requires = ["uv_build>=0.11.6,<0.12.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "respx>=0.23.1",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]

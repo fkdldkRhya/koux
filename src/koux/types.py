@@ -1,0 +1,70 @@
+"""koux 공용 타입."""
+
+from enum import StrEnum
+
+from pydantic import BaseModel
+
+
+class ComponentType(StrEnum):
+    BUTTON = "button"
+    MODAL_TITLE = "modal_title"
+    MODAL_BODY = "modal_body"
+    TOAST = "toast"
+    PLACEHOLDER = "placeholder"
+    ERROR = "error"
+    EMPTY_STATE = "empty_state"
+    LABEL = "label"
+    TOOLTIP = "tooltip"
+    GENERAL = "general"
+    AUTO = "auto"  # 훅 경로: 모델이 문맥으로 추론
+
+
+class Tone(StrEnum):
+    FRIENDLY = "friendly"
+    B2B = "b2b"
+    FORMAL = "formal"
+
+
+class CopyItem(BaseModel):
+    id: str
+    text: str
+    component_type: ComponentType = ComponentType.GENERAL
+    context: str | None = None
+    file: str | None = None
+    line: int | None = None
+
+
+class ItemOutcome(BaseModel):
+    id: str
+    original: str
+    polished: str
+    changed: bool
+    reason: str = ""
+    component_type: str | None = None
+    fallback_reason: str | None = None
+
+
+class AuditIssue(BaseModel):
+    id: str
+    original: str
+    suggested: str
+    reason: str
+    file: str | None = None
+    line: int | None = None
+
+
+class AuditResult(BaseModel):
+    checked_count: int
+    issue_count: int
+    issues: list[AuditIssue]
+    request_id: str
+
+
+class PolishResult(BaseModel):
+    original: str
+    polished: str
+    changed: bool
+    reason: str
+    tone: Tone
+    adapter: str
+    request_id: str
