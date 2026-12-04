@@ -87,6 +87,7 @@ glossary:                 # 기본 glossary에 키 단위로 병합
 | `KOUX_SERVER_URL` / `KOUX_CLIENT_KEY` | (없음) | 훅이 쓸 팀 서버와 키 |
 | `KOUX_HOOK_TIMEOUT` / `KOUX_STOP_WAIT` | `150` / `80` | 백그라운드 검수 작업 전체 기한, 종료 게이트 대기(초) |
 | `KOUX_BATCH_SIZE` / `KOUX_REQUEST_TIMEOUT` | `5` / `60` | 한 번에 보낼 문구 수, LLM 호출 1번의 타임아웃(초) |
+| `KOUX_VERIFY` / `KOUX_VERIFY_MIN_SIMILARITY` | `true` / `0.8` | 바뀐 문구를 한 번 더 물어 원문에 문제가 없고 수정 폭이 작으면(유사도 ≥ 값) 원문으로 되돌림. 훅은 모든 문구를 검수한 뒤 남는 시간에만 검증하고, 종료 게이트가 결과를 보여 주면 멈춥니다 |
 
 환경변수는 `~/.koux/.env`에 적어 둘 수도 있습니다. 보안상 작업 중인 저장소의 `.env`는 읽지 않습니다. 훅 진단 로그는 `~/.koux/logs/hook.log`에 남습니다.
 
