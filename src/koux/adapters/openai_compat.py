@@ -40,9 +40,11 @@ class OpenAICompatAdapter(ModelAdapter):
 
     async def health(self) -> tuple[bool, str]:
         try:
-            r = await self._client.get(f"{self.base_url}/models", timeout=5)
+            # 별도 클라이언트: 기동 전 asyncio.run()에서 불려도 본 클라이언트를 다른 이벤트 루프에 묶지 않도록
+            async with httpx.AsyncClient(headers=self._client.headers, timeout=5) as c:
+                r = await c.get(f"{self.base_url}/models")
             r.raise_for_status()
-            ids = [m.get("id") for m in r.json().get("data", [])]
+            ids = [m.get("id") for m in (r.json().get("data") or [])]
         except (httpx.HTTPError, ValueError):
             return False, f"모델 서버에 연결할 수 없어요 ({self.base_url}). 예: ollama serve"
         if self.model not in ids:

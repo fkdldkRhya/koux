@@ -99,6 +99,50 @@ def eval_cmd(
     con.print(Panel(summary, title=f"평가 결과 · {settings.model} · {len(rep.rows)}건", title_align="left", box=box.ROUNDED, border_style="#8B5CF6", expand=False))
 
 
+def _lan_ip() -> str:
+    import socket
+
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("10.255.255.255", 1))
+            return s.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
+
+
+@app.command()
+def serve(
+    transport: str = typer.Option("http", "--transport", help="http (팀 공유) | stdio (개인 로컬)"),
+    host: str | None = typer.Option(None, "--host", help="기본: KOUX_HOST (127.0.0.1). 팀 공유는 0.0.0.0"),
+    port: int | None = typer.Option(None, "--port", help="기본: KOUX_PORT (8000)"),
+) -> None:
+    """MCP 서버를 띄운다."""
+    from koux.server.app import build_server
+    from koux.ui.banner import BannerInfo, render_banner
+
+    if transport not in ("http", "stdio"):
+        raise typer.BadParameter("http 또는 stdio")
+    settings = Settings()
+    host = host or settings.host
+    port = port or settings.port
+    engine = build_engine(settings)
+    ok, msg = asyncio.run(engine.adapter.health())
+    shown = _lan_ip() if host in ("0.0.0.0", "::") else host
+    info = BannerInfo(
+        transport="streamable-http" if transport == "http" else "stdio",
+        url=f"http://{shown}:{port}/mcp" if transport == "http" else None,
+        adapter=f"{settings.backend} → {settings.base_url}", model=settings.model, connected=ok, connect_msg=msg,
+        tone=settings.default_tone, key_count=len(settings.api_keys), rate_limit=settings.rate_limit_per_min,
+        log_level=settings.log_level, log_file=settings.log_file, version=__version__,
+    )
+    render_banner(info, engine.recorder.console, compact=transport == "stdio")
+    mcp = build_server(settings, engine)
+    if transport == "http":
+        mcp.run(transport="http", host=host, port=port, show_banner=False, log_level="warning")
+    else:
+        mcp.run(transport="stdio", show_banner=False)
+
+
 @app.command()
 def version() -> None:
     """버전 출력."""

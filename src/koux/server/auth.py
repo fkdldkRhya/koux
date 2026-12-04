@@ -1,5 +1,6 @@
 """단순 API 키 검사(KOUX_API_KEYS)와 키별 토큰 버킷 제한."""
 
+import hashlib
 import hmac
 import threading
 import time
@@ -11,7 +12,8 @@ class AuthError(Exception):
 
 
 def client_id(key: str) -> str:
-    return key[:4]
+    """로그·제한용 ID: 앞 4자리 + 전체 키 해시 6자리 (같은 접두사 키끼리 충돌 방지)."""
+    return f"{key[:4]}·{hashlib.sha256(key.encode()).hexdigest()[:6]}"
 
 
 class KeyChecker:

@@ -65,3 +65,9 @@ def test_registry_create(settings):
     a = registry.create("openai_compat", settings)
     assert isinstance(a, OpenAICompatAdapter) and a.name == "openai_compat:gemma3:12b"
     assert "openai_compat" in registry.names()
+
+
+async def test_health_null_model_list(respx_mock, settings):
+    respx_mock.get("http://localhost:11434/v1/models").respond(json={"object": "list", "data": None})
+    ok, msg = await OpenAICompatAdapter(settings).health()
+    assert not ok and "gemma3:12b" in msg
