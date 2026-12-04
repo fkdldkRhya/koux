@@ -14,6 +14,11 @@ from koux.trace import Trace
 from koux.types import AuditIssue, AuditResult, ComponentType, CopyItem, ItemOutcome, PolishResult, Tone
 
 _HANGUL = re.compile(r"[가-힣]")
+_SPACE = re.compile(r"\s+")
+
+
+def _squash(s: str) -> str:
+    return _SPACE.sub("", s)
 
 
 class RecorderLike(Protocol):
@@ -137,7 +142,8 @@ class Engine:
         polished = str(row.get("polished") or "").strip()
         component = row.get("component_type")
         # changed는 출력에서 빠졌다: 있으면 존중하고(false = 그대로), 없으면 polished가 원문과 다른지로 판단
-        if row.get("changed") is False or polished == w.masked:
+        # 띄어쓰기만 다른 수정은 고칠 이유(번역투·컴포넌트·톤·모호함)가 아니다 → 그대로
+        if row.get("changed") is False or _squash(polished) == _squash(w.masked):
             w.finish(w.masked, False, "", component)
             return None
         if not polished:

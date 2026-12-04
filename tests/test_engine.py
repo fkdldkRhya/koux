@@ -161,3 +161,9 @@ async def test_row_without_polished_or_changed_is_repaired(engine_with):
     eng = engine_with([json.dumps({"items": [{"id": "1"}]}), json.dumps({"items": [{"id": "1", "polished": "저장", "reason": ""}]})])
     r = await eng.audit([CopyItem(id="1", text="저장")], Tone.FRIENDLY)
     assert r.failed_ids == [] and r.issue_count == 0 and len(eng.adapter.calls) == 2
+
+
+async def test_spacing_only_edit_is_not_a_change(engine_with):  # 띄어쓰기만 다른 수정은 고칠 이유가 아니다
+    raw = json.dumps({"items": [{"id": "1", "polished": "결제가 끝나면 알려드릴게요.", "reason": "띄어쓰기"}]}, ensure_ascii=False)
+    r = await engine_with([raw]).audit([CopyItem(id="1", text="결제가 끝나면 알려 드릴게요.")], Tone.FRIENDLY)
+    assert r.issue_count == 0 and r.failed_ids == []
