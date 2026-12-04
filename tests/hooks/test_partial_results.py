@@ -124,3 +124,32 @@ def test_worker_verifies_after_all_batches_and_reverts_pending(repo, settings, g
     st = state(settings, repo)
     assert [p.original for p in st.pending.values()] == ["문구 라입니다"]
     assert text_hash("문구 가입니다") in st.passed and text_hash("문구 가예요") not in st.suggested
+
+
+def test_verify_phase_stops_once_stop_gate_has_shown_edits(repo, settings, glossary, monkeypatch):
+    """종료 게이트가 이미 보여 준 수정안은 뒤늦은 검증이 바꾸지 않는다."""
+    import json as _j
+
+    settings.batch_size, settings.verify, settings.verify_min_similarity = 2, True, 0.0
+    jid, jp = make_job(repo, settings, monkeypatch)
+    base = replacer({"문구 가입니다": ("문구 가예요", "r")})
+
+    def fn(messages):
+        if "<review>" in messages[-1]["content"]:
+            with SessionState.locked(settings.home, "claude", "s1", str(repo)) as st:
+                st.jobs[jid].verify_cutoff = True  # 검증 호출 도중 게이트가 기한에 닿음
+            return _j.dumps({"rules": {"1": 0}})
+        return base(messages)
+
+    assert worker.process(jp, settings, engine=Engine(FakeAdapter(fn), glossary, settings))
+    st = state(settings, repo)
+    assert [p.original for p in st.pending.values()] == ["문구 가입니다"]
+    assert text_hash("문구 가예요") in st.suggested
+
+
+def test_stop_gate_cuts_off_verification_of_running_jobs(repo, settings, monkeypatch):
+    settings.stop_wait = 0
+    jid, _ = make_job(repo, settings, monkeypatch)
+    monkeypatch.setattr(core, "MIN_RETRY", 10**6)
+    core.handle_stop(StopEvent("claude", "s1", repo, False), settings)
+    assert state(settings, repo).jobs[jid].verify_cutoff

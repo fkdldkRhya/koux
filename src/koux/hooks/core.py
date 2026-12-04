@@ -141,6 +141,9 @@ def handle_stop(ev: StopEvent, settings: Settings) -> StopDecision:
         _wait_jobs(ev, settings, budget_end)
         with SessionState.locked(settings.home, ev.agent, ev.session_id, str(ev.cwd)) as st:
             stale = time.time() - settings.hook_timeout - 30
+            for j in st.jobs.values():  # 이제 결과를 보여 준다: 아직 도는 작업의 검증은 여기서 끊는다(보여 준 뒤 상태가 바뀌지 않게)
+                if j.status == "running":
+                    j.verify_cutoff = True
             for j in st.jobs.values():  # 기한을 넘긴 작업은 워커가 죽은 것으로 보고 실패 처리
                 if j.status == "running" and j.started_at <= stale:
                     j.status, j.error = "failed", "작업 중단"

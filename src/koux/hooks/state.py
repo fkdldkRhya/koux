@@ -42,6 +42,7 @@ class Job(BaseModel):
     status: Literal["running", "done", "failed"] = "running"
     error: str | None = None
     error_retried: bool = False
+    verify_cutoff: bool = False  # 종료 게이트가 결과를 보여 줬다: 이후 검증은 상태를 바꾸지 않는다
 
 
 class SessionState(BaseModel):

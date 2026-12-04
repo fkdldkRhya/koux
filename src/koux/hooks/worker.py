@@ -63,6 +63,12 @@ async def _audit(items: list[dict], job: dict, settings: Settings, engine, timeo
     )
 
 
+def _cut_off(lock: tuple, job: dict) -> bool:
+    with SessionState.locked(*lock) as st:
+        j = st.jobs.get(job["job_id"])
+        return j is None or j.verify_cutoff
+
+
 async def _verify_phase(job: dict, settings: Settings, engine, deadline: float, lock: tuple, edits: list[tuple[dict, str]]) -> None:
     """검수가 끝난 뒤 남는 시간에 수정안을 검증하고, 취향 수정은 제안 목록에서 빼서 통과로 바꾼다.
     시간이 모자라거나 실패하면 수정안을 그대로 둔다: 검증은 덜어 내는 단계라 건너뛰어도 놓치는 문구는 없다."""
@@ -70,7 +76,7 @@ async def _verify_phase(job: dict, settings: Settings, engine, deadline: float, 
     for k in range(0, len(edits), bs):
         chunk = edits[k : k + bs]
         left = deadline - time.monotonic()
-        if left < MIN_CHUNK:
+        if left < MIN_CHUNK or _cut_off(lock, job):
             return
         try:
             reverted = set(await asyncio.wait_for(
@@ -81,6 +87,9 @@ async def _verify_phase(job: dict, settings: Settings, engine, deadline: float, 
         except Exception:
             return
         with SessionState.locked(*lock) as st:
+            j = st.jobs.get(job["job_id"])
+            if j is None or j.verify_cutoff:  # 게이트가 이미 이 수정안을 보여 줬다
+                return
             for i, sug, _ in chunk:
                 key = PendingIssue.make_key(i["file"], i["text"])
                 if i["id"] in reverted and key in st.pending:
