@@ -15,7 +15,7 @@ from koux.hooks.extract import count_open, extract_strings, is_target, is_test_f
 from koux.hooks.gitscan import scan_git_changes
 from koux.hooks.log import hook_log
 from koux.hooks.state import Job, PendingIssue, SessionState, text_hash
-from koux.projectcfg import ProjectConfig, load_project_config
+from koux.projectcfg import ProjectConfig, effective_tone, load_project_config, project_overrides
 
 MAX_STOP_ROUNDS = 3
 POLL = 0.5
@@ -104,7 +104,7 @@ def handle_edit(ev: EditEvent, settings: Settings, deliver: bool = True) -> str 
                 st.jobs[job_id] = Job(id=job_id, started_at=time.time(), items=items)
                 jobs.append(worker.write_job(settings.home, {
                     "job_id": job_id, "agent": ev.agent, "session_id": ev.session_id, "cwd": str(root),
-                    "tone": (cfg.tone or settings.default_tone).value, "overrides": cfg.glossary or None, "items": items,
+                    "tone": effective_tone(cfg, settings.default_tone).value, "overrides": project_overrides(cfg), "items": items,
                 }))
             message = deliver_ready(st) if deliver else None
         for jp in jobs:

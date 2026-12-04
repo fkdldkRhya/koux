@@ -16,7 +16,7 @@ from koux.config import Settings
 from koux.engine import Engine
 from koux.evalrun import THRESHOLDS, run_eval
 from koux.glossary import load_glossary, merge_glossary
-from koux.projectcfg import ProjectConfig, load_project_config
+from koux.projectcfg import ProjectConfig, effective_tone, load_project_config, project_overrides
 from koux.recorder import Recorder
 from koux.types import ComponentType, Tone
 from koux.ui.console import make_console
@@ -27,8 +27,9 @@ app = typer.Typer(help="koux — 한국어 UX 라이팅 하네스", no_args_is_h
 def build_engine(settings: Settings, project: ProjectConfig | None = None, *, quiet: bool = False) -> Engine:
     adapter = registry.create(settings.backend, settings)
     glossary = load_glossary(settings.glossary_path)
-    if project and project.glossary:
-        glossary = merge_glossary(glossary, project.glossary)
+    over = project_overrides(project) if project else None
+    if over:
+        glossary = merge_glossary(glossary, over)
     level = "quiet" if quiet else settings.log_level
     recorder = Recorder(level, make_console(), settings.log_file)
     return Engine(adapter, glossary, settings, recorder)
@@ -43,7 +44,7 @@ def load_settings(model: str | None = None) -> Settings:
 
 
 def resolve_tone(flag: Tone | None, project: ProjectConfig | None, settings: Settings) -> Tone:
-    return flag or (project.tone if project else None) or settings.default_tone
+    return flag or (effective_tone(project, settings.default_tone) if project else settings.default_tone)
 
 
 @app.command()

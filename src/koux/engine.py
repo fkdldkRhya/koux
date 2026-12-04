@@ -170,11 +170,13 @@ class Engine:
                 d["ok"] = by_id is not None
             with trace.step("validate") as d:
                 notes, failed = {}, []
+                terms = glossary.project.terms if glossary.project else []
                 for w in pending:
-                    err = self._validate(w, by_id)
+                    err = self._validate(w, by_id, terms)
                     if err:
                         w.error = err
-                        notes[w.item.id] = _NOTE[err.split(":")[0]]
+                        kind, _, detail = err.partition(": ")
+                        notes[w.item.id] = f"용어 '{detail}'를 바꾸지 말고 그대로 쓰세요." if kind == "term_dropped" else _NOTE[kind]
                         failed.append(w)
                 d["failed"] = {w.item.id: w.error for w in failed}
             pending = failed
@@ -185,7 +187,7 @@ class Engine:
                 w.fallback(w.error or "unknown")
 
     @staticmethod
-    def _validate(w: "_Work", by_id: dict | None) -> str | None:
+    def _validate(w: "_Work", by_id: dict | None, terms: list[str] = ()) -> str | None:
         if by_id is None:
             return "bad_json"
         row = by_id.get(w.item.id)
@@ -202,6 +204,9 @@ class Engine:
             return "empty"
         if placeholder_multiset(polished) != placeholder_multiset(w.masked):
             return f"placeholder_mismatch: {polished}"
+        for t in terms:  # 원문에 있던 보호 용어가 빠지면 다시 요청 (띄어쓰기·조사 차이는 허용)
+            if _squash(t) in _squash(w.masked) and _squash(t) not in _squash(polished):
+                return f"term_dropped: {t}"
         w.finish(polished, True, str(row.get("reason") or ""), component)
         return None
 

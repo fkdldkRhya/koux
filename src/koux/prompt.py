@@ -55,6 +55,22 @@ def _system(glossary: Glossary) -> str:
     return _template("system.md").substitute(tone_block=tone_block, component_block=_component_block(glossary))
 
 
+def _project_block(glossary: Glossary) -> str:
+    """프로젝트 규칙은 사용자 메시지 앞부분에: 시스템 프롬프트는 고정으로 둬서 KV 캐시를 계속 쓴다."""
+    p = glossary.project
+    if not p or not (p.terms or p.avoid or p.guidance or p.samples):
+        return ""
+    lines = ["프로젝트 규칙 (판단 순서: 보호 용어 지키기 → 객관적 문제 고치기 → 프로젝트 관례 → 기본 가이드):"]
+    if p.terms:
+        lines.append("- 바꾸지 말 용어: " + ", ".join(p.terms))
+    for bad, good in p.avoid.items():
+        lines.append(f"- 금지어 '{bad}' → '{good}' (금지어를 대체어로 바꾸는 것은 고칠 이유다)")
+    lines += [f"- {g}" for g in p.guidance]
+    if p.samples:
+        lines.append("- 이 프로젝트의 기존 문구 예: " + " / ".join(p.samples))
+    return "\n".join(lines) + "\n\n"
+
+
 def build_verify_messages(edits: list[tuple[MaskedItem, str, str]], tone: Tone, glossary: Glossary) -> list[dict]:
     """고친 문구 재확인: 같은 시스템 프롬프트로 원문·수정안·이유를 보여 주고 원문이 어긴 기준 번호를 묻는다."""
     review = [{"id": i.id, "component_type": i.component_type.value, "original": i.text, "polished": p, "reason": why,
@@ -87,4 +103,4 @@ def build_messages(
         examples_block=_examples_block(glossary, items, tone, max_examples),
         repair_block=repair, items_json=json.dumps(payload, ensure_ascii=False),
     )
-    return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+    return [{"role": "system", "content": system}, {"role": "user", "content": _project_block(glossary) + user}]

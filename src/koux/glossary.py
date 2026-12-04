@@ -27,10 +27,20 @@ class Example(BaseModel):
     tone: str | None = None
 
 
+class ProjectRules(BaseModel):
+    """저장소별 규칙: .koux.yaml에서 만들어 overrides의 "project"로 엔진까지 간다."""
+
+    terms: list[str] = []  # 바꾸면 안 되는 용어 (검증에서 강제)
+    avoid: dict[str, str] = {}  # 금지어 → 대체어
+    guidance: list[str] = []  # 관례 지시문 (따라갈 정도만큼)
+    samples: list[str] = []  # 이 프로젝트의 기존 문구 예
+
+
 class Glossary(BaseModel):
     tones: dict[str, ToneDef]
     components: dict[str, ComponentDef]
     examples: list[Example] = []
+    project: ProjectRules | None = None
 
 
 def _deep_merge(base: dict, over: dict) -> dict:

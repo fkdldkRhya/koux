@@ -1,0 +1,93 @@
+"""프로젝트 규칙(용어·금지어·관례)이 엔진까지 가고, 보호 용어는 검증에서 강제된다."""
+
+import json
+from pathlib import Path
+
+from fakes import FakeAdapter
+from koux.engine import Engine
+from koux.glossary import merge_glossary
+from koux.projectcfg import MAX_TERMS, ProjectConfig, effective_tone, project_overrides
+from koux.prompt import MaskedItem, build_messages
+from koux.server.app import MAX_OVERRIDES_BYTES
+from koux.types import ComponentType, CopyItem, Tone
+
+LASER = {"project": {"terms": ["레이저 커팅"]}}
+
+
+def reply(text):
+    return json.dumps({"items": [{"id": "1", "polished": text, "reason": "r"}]}, ensure_ascii=False)
+
+
+async def run_one(settings, glossary, responses, text, overrides=LASER):
+    eng = Engine(FakeAdapter(responses), glossary, settings)
+    outs, _ = await eng.run([CopyItem(id="1", text=text)], Tone.FRIENDLY, overrides=overrides)
+    return outs[0], eng.adapter.calls
+
+
+async def test_dropped_term_is_repaired_then_kept(settings, glossary):
+    settings.max_repair = 1
+    out, calls = await run_one(settings, glossary, [reply("절삭을 시작할게요"), reply("절삭을 시작할게요")], "레이저 커팅을 시작합니다")
+    assert not out.changed and out.fallback_reason.startswith("term_dropped")
+    assert "용어 '레이저 커팅'" in calls[1][-1]["content"]
+
+
+async def test_term_kept_with_spacing_or_particle_passes(settings, glossary):
+    out, calls = await run_one(settings, glossary, [reply("레이저커팅을 시작할게요")], "레이저 커팅을 시작합니다")
+    assert out.changed and len(calls) == 1
+
+
+async def test_absent_term_not_checked(settings, glossary):
+    out, calls = await run_one(settings, glossary, [reply("저장했어요")], "저장했습니다")
+    assert out.changed and len(calls) == 1
+
+
+def test_project_block_in_user_message_not_system(glossary):
+    items = [MaskedItem("1", "저장", ComponentType.BUTTON, None)]
+    plain = build_messages(items, Tone.FRIENDLY, glossary)
+    g = merge_glossary(glossary, {"project": {"terms": ["레이저 커팅"], "avoid": {"절삭": "레이저 커팅"}, "guidance": ["해요체로 쓴다"], "samples": ["저장했어요"]}})
+    ruled = build_messages(items, Tone.FRIENDLY, g)
+    assert ruled[0] == plain[0]
+    user = ruled[1]["content"]
+    assert all(s in user for s in ("레이저 커팅", "절삭", "해요체로 쓴다", "저장했어요"))
+    assert user.index("레이저 커팅") < user.index("<items>")
+
+
+def auto(tone="friendly", follow=0.9, strings=100, terms=()):
+    return {"strings": strings, "quality": 0.9, "tone": {"value": tone, "consistency": 0.95, "follow": follow},
+            "term_candidates": [{"term": t, "files": 3, "count": 5} for t in terms]}
+
+
+def test_project_overrides_upper_wins_and_caps():
+    cfg = ProjectConfig(root=Path("."), tone=Tone.B2B, terms=[f"용어{i}" for i in range(40)],
+                        ignore_terms=["후보B"], auto=auto(terms=["후보A", "후보B"]))
+    assert effective_tone(cfg, Tone.FRIENDLY) == Tone.B2B
+    terms = project_overrides(cfg)["project"]["terms"]
+    assert len(terms) == MAX_TERMS and "후보B" not in terms
+    big = ProjectConfig(root=Path("."), terms=["아주 긴 서비스 용어 이름" * 3] * 100, auto=auto(terms=[f"후보{i}" for i in range(100)]))
+    assert len(json.dumps(project_overrides(big), ensure_ascii=False).encode()) < MAX_OVERRIDES_BYTES
+
+
+def test_auto_tone_used_only_when_strong():
+    root = Path(".")
+    assert effective_tone(ProjectConfig(root=root, auto=auto("b2b", 0.75)), Tone.FRIENDLY) == Tone.B2B
+    assert effective_tone(ProjectConfig(root=root, auto=auto("b2b", 0.6)), Tone.FRIENDLY) == Tone.FRIENDLY
+    assert effective_tone(ProjectConfig(root=root, auto=auto("b2b", 0.9, strings=10)), Tone.FRIENDLY) == Tone.FRIENDLY
+    assert project_overrides(ProjectConfig(root=root)) is None
+
+
+def test_hook_job_carries_project_rules(tmp_path, settings, monkeypatch):
+    import subprocess
+
+    import koux.hooks.core as core
+    from koux.hooks import worker
+    from koux.hooks.agents.base import EditedFile, EditEvent
+
+    r = tmp_path / "repo"
+    r.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=r, check=True)
+    (r / ".koux.yaml").write_text("terms: [레이저 커팅]\n", encoding="utf-8")
+    (r / "A.tsx").write_text("<p>레이저 커팅을 시작합니다</p>\n", encoding="utf-8")
+    monkeypatch.setattr(core, "spawn_worker", lambda jp: None)
+    core.handle_edit(EditEvent("claude", "s1", r, [EditedFile(r / "A.tsx", None)]), settings)
+    (job,) = (worker.load_job(p) for p in (settings.home / "jobs").glob("*.json"))
+    assert job["overrides"]["project"]["terms"] == ["레이저 커팅"]

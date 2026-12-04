@@ -10,12 +10,76 @@ from koux.types import Tone
 CONFIG_NAME = ".koux.yaml"
 
 
+MAX_TERMS = 30  # 팀 서버의 overrides 크기 제한 안에 들어가게
+MAX_SAMPLES = 3
+MAX_TERM_LEN = 40
+FOLLOW_STRONG = 0.7
+FOLLOW_WEAK = 0.4
+MIN_STRINGS = 15  # 이보다 적으면 관례를 따르지 않는다 (근거 부족)
+_STYLE_LABEL = {"friendly": "해요체(~해요)", "b2b": "합쇼체(~합니다)", "formal": "격식체(~합니다)"}
+
+
 class ProjectConfig(BaseModel):
     root: Path
     tone: Tone | None = None
     glossary: dict = {}
     include: list[str] = []
     exclude: list[str] = []
+    terms: list[str] = []
+    avoid: dict[str, str] = {}
+    ignore_terms: list[str] = []
+    auto: dict | None = None  # koux init이 쓰는 블록. 위쪽 값이 항상 이긴다
+
+
+def _auto_axis(cfg: ProjectConfig, name: str) -> dict | None:
+    a = cfg.auto or {}
+    if a.get("insufficient") or (a.get("strings") or 0) < MIN_STRINGS:
+        return None
+    axis = a.get(name)
+    return axis if isinstance(axis, dict) and axis.get("value") else None
+
+
+def effective_tone(cfg: ProjectConfig, default: Tone) -> Tone:
+    """위쪽 tone > 강하게 따를 만한 자동 추정 톤 > 기본값."""
+    if cfg.tone:
+        return cfg.tone
+    axis = _auto_axis(cfg, "tone")
+    if axis and (axis.get("follow") or 0) >= FOLLOW_STRONG:
+        try:
+            return Tone(axis["value"])
+        except ValueError:
+            pass
+    return default
+
+
+def project_overrides(cfg: ProjectConfig) -> dict | None:
+    """엔진에 넘길 overrides: 위쪽 glossary 덮어쓰기 + {"project": 용어·금지어·관례}."""
+    a = cfg.auto or {}
+    ignore = set(cfg.ignore_terms)
+    terms: list[str] = []
+    for t in [*cfg.terms, *(c.get("term") for c in a.get("term_candidates") or [] if isinstance(c, dict))]:
+        if isinstance(t, str) and t.strip() and t not in ignore and t not in terms and len(t) <= MAX_TERM_LEN:
+            terms.append(t.strip())
+    guidance: list[str] = []
+    samples: list[str] = []
+    axis = _auto_axis(cfg, "tone")
+    if axis and not cfg.tone:
+        f, label = axis.get("follow") or 0, _STYLE_LABEL.get(axis["value"], axis["value"])
+        if f >= FOLLOW_STRONG:
+            guidance.append(f"이 프로젝트는 {label}로 일관된다. 관례에 맞는 문구는 말투 때문에 고치지 말고, 어긋난 문구는 관례 쪽으로 고친다.")
+            samples = [s for s in (a.get("samples") or []) if isinstance(s, str)][:MAX_SAMPLES]
+        elif f >= FOLLOW_WEAK:
+            guidance.append(f"이 프로젝트는 주로 {label}를 쓴다. 관례에 맞는 문구는 말투 때문에 고치지 않는다.")
+    if (a.get("strings") or 0) >= MIN_STRINGS and not a.get("insufficient"):
+        for word, f in (a.get("words") or {}).items():
+            if isinstance(f, (int, float)) and f >= FOLLOW_WEAK:
+                guidance.append(f"이 프로젝트는 '{word}'라는 단어를 쓴다. 같은 뜻의 다른 단어로 바꾸지 않는다.")
+    project = {k: v for k, v in {"terms": terms[:MAX_TERMS], "avoid": dict(list(cfg.avoid.items())[:MAX_TERMS]),
+                                  "guidance": guidance[:8], "samples": samples}.items() if v}
+    out = dict(cfg.glossary)
+    if project:
+        out["project"] = project
+    return out or None
 
 
 def load_project_config(start: Path) -> ProjectConfig:
