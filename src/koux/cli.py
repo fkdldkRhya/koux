@@ -34,6 +34,14 @@ def build_engine(settings: Settings, project: ProjectConfig | None = None, *, qu
     return Engine(adapter, glossary, settings, recorder)
 
 
+MODEL_HELP = "모델 태그 (기본: KOUX_MODEL, 예: gemma4:26b-a4b)"
+
+
+def load_settings(model: str | None = None) -> Settings:
+    settings = Settings()
+    return settings.model_copy(update={"model": model}) if model else settings
+
+
 def resolve_tone(flag: Tone | None, project: ProjectConfig | None, settings: Settings) -> Tone:
     return flag or (project.tone if project else None) or settings.default_tone
 
@@ -45,9 +53,10 @@ def check(
     tone: Tone | None = typer.Option(None, "--tone", help="톤 (기본: .koux.yaml > KOUX_DEFAULT_TONE)"),
     context: str | None = typer.Option(None, "--context", "-c", help="화면·행동 설명"),
     as_json: bool = typer.Option(False, "--json", help="결과 JSON을 stdout으로"),
+    model: str | None = typer.Option(None, "--model", "-m", help=MODEL_HELP),
 ) -> None:
     """문구 하나를 터미널에서 바로 윤문한다."""
-    settings = Settings()
+    settings = load_settings(model)
     project = load_project_config(Path.cwd())
     engine = build_engine(settings, project, quiet=True)
     t = resolve_tone(tone, project, settings)
@@ -68,9 +77,10 @@ def check(
 def eval_cmd(
     path: Path = typer.Argument(..., exists=True, help="평가셋 JSONL"),
     show_all: bool = typer.Option(False, "--all", help="바뀌지 않은 항목도 표시"),
+    model: str | None = typer.Option(None, "--model", "-m", help=MODEL_HELP),
 ) -> None:
     """평가셋을 돌려 품질 지표를 합격선과 비교한다."""
-    settings = Settings()
+    settings = load_settings(model)
     engine = build_engine(settings, quiet=True)
     con = make_console()
     with con.status(f"{settings.model}로 평가 중…"):
@@ -115,6 +125,7 @@ def serve(
     transport: str = typer.Option("http", "--transport", help="http (팀 공유) | stdio (개인 로컬)"),
     host: str | None = typer.Option(None, "--host", help="기본: KOUX_HOST (127.0.0.1). 팀 공유는 0.0.0.0"),
     port: int | None = typer.Option(None, "--port", help="기본: KOUX_PORT (8000)"),
+    model: str | None = typer.Option(None, "--model", "-m", help=MODEL_HELP),
 ) -> None:
     """MCP 서버를 띄운다."""
     from koux.server.app import build_server
@@ -122,7 +133,7 @@ def serve(
 
     if transport not in ("http", "stdio"):
         raise typer.BadParameter("http 또는 stdio")
-    settings = Settings()
+    settings = load_settings(model)
     host = host or settings.host
     port = port or settings.port
     engine = build_engine(settings)

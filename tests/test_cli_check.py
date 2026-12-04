@@ -80,3 +80,18 @@ def test_seed_evalset_is_valid():
     rows = [json.loads(l) for l in Path("eval/evalset.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
     assert 30 <= len(rows) <= 60
     assert sum(1 for r in rows if r.get("expected") == r["text"]) >= 10
+
+
+@pytest.mark.parametrize("cmd", [["check", "저장", "--json"], ["eval", "eval/evalset.jsonl"]])
+def test_model_flag_overrides_settings(cmd, runner, monkeypatch, settings, glossary):
+    seen = {}
+
+    def build(s, project=None, **kw):
+        seen["model"] = s.model
+        return Engine(FakeAdapter(replacer({})), glossary, s)
+
+    monkeypatch.setattr(cli, "build_engine", build)
+    monkeypatch.setattr(cli, "Settings", lambda: settings)
+    r = runner.invoke(cli.app, [*cmd, "--model", "gemma4:26b-a4b"])
+    assert r.exit_code == 0, r.output
+    assert seen["model"] == "gemma4:26b-a4b"

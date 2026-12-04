@@ -11,9 +11,25 @@
 ```bash
 uv tool install .            # koux 명령 설치
 ollama serve &               # 모델 서버
-ollama pull gemma3:12b       # 기본 모델 (속도를 우선하면 gemma3:4b + KOUX_MODEL)
+ollama pull gemma3:12b       # 기본 모델. 다른 모델은 KOUX_MODEL 또는 --model로 지정
 koux check "이 줄을 뺍니다" --type button
 ```
+
+### 모델 고르기
+
+모델은 `KOUX_MODEL` 환경변수(또는 `~/.koux/.env`)로 정하고, 명령마다 `--model`로 바꿀 수도 있습니다. 지정한 모델을 아직 받지 않았다면 서버 배너에 `ollama pull` 안내가 나옵니다.
+
+```bash
+KOUX_MODEL=gemma4:26b-a4b koux serve       # 운영 서버 후보 (MoE: 26B 중 4B만 계산해 빠름, 메모리 16GB+)
+koux eval eval/evalset.jsonl --model gemma4:12b
+```
+
+| 모델 | 상태 |
+|---|---|
+| `gemma3:12b` | 기본값. 품질 기준 통과, 지연 p95 9초(M5 24GB) |
+| `gemma4:26b-a4b` | 운영 서버 후보. 서버에서 `koux eval`로 확인 예정 |
+| `gemma4:12b` | 대안 |
+| `gemma3:4b` | 비권장. 과교정 23.5%, 변수 누락 발생 |
 
 ## 에이전트에 붙이기
 
