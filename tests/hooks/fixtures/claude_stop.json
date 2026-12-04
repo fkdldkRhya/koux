@@ -1,0 +1,16 @@
+{
+ "session_id": "bf421b5c-ee6d-4c4b-9461-aa36f2f7590f",
+ "transcript_path": "/home/user/.claude/projects/x/session.jsonl",
+ "cwd": "/repo",
+ "scratchpad_dir": "/tmp/scratch",
+ "prompt_id": "6aab6ad9-d3a8-4919-a2be-292abcf1350a",
+ "permission_mode": "default",
+ "effort": {
+  "level": "medium"
+ },
+ "hook_event_name": "Stop",
+ "stop_hook_active": false,
+ "last_assistant_message": "done",
+ "background_tasks": [],
+ "session_crons": []
+}

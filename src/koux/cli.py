@@ -144,6 +144,52 @@ def serve(
 
 
 @app.command()
+def hook(
+    agent: str = typer.Argument(..., help="claude | codex | cursor | gemini"),
+    event: str = typer.Argument(..., help="post-edit | stop | after-edit | post-tool"),
+) -> None:
+    """에이전트 훅 엔트리포인트. stdin JSON → stdout. 어떤 오류에도 작업을 막지 않는다."""
+    import sys
+    import time
+
+    from koux.hooks import core
+    from koux.hooks.agents import AGENTS
+    from koux.hooks.log import hook_log
+
+    t0 = time.perf_counter()
+    out, code = "", 0
+    settings = None
+    try:
+        settings = Settings()
+        adapter = AGENTS.get(agent)
+        if adapter is None:
+            raise ValueError(f"unknown agent {agent}")
+        payload = json.loads(sys.stdin.read() or "{}")
+        out, code = adapter.pass_output()
+        if event == "stop":
+            out, code = adapter.stop_output(core.handle_stop(adapter.parse_stop(payload), settings))
+        elif event == "post-tool" and hasattr(adapter, "deliver"):
+            out, code = adapter.deliver(payload, settings)
+        elif event in ("post-edit", "after-edit"):
+            ev = adapter.parse_edit(payload)
+            if ev is not None:
+                msg = core.handle_edit(ev, settings)
+                if msg and event == "post-edit":
+                    out, code = adapter.feedback_output(msg)
+                elif event == "after-edit":
+                    out, code = adapter.pass_output()
+    except Exception as e:
+        out, code = "", 0
+        if settings is not None:
+            hook_log(settings, f"hook {agent} {event} error: {type(e).__name__}: {e}")
+    if settings is not None:
+        hook_log(settings, f"hook {agent} {event} {time.perf_counter() - t0:.2f}s")
+    if out:
+        sys.stdout.write(out)
+    raise typer.Exit(code)
+
+
+@app.command()
 def version() -> None:
     """버전 출력."""
     typer.echo(__version__)

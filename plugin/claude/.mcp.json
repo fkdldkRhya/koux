@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "koux": { "command": "koux", "args": ["serve", "--transport", "stdio"] }
+  }
+}
