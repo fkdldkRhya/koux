@@ -5,7 +5,7 @@ from koux.types import ComponentType, Tone
 
 
 def _examples(msgs):
-    block = msgs[0]["content"].split("<examples>")[1].split("</examples>")[0]
+    block = msgs[-1]["content"].split("<examples>")[1].split("</examples>")[0]
     return [l for l in block.splitlines() if l.startswith("- ")]
 
 
@@ -15,7 +15,6 @@ def test_contains_tone_components_and_items(glossary):
     body = msgs[0]["content"] + msgs[-1]["content"]
     assert glossary.tones["friendly"].description in body
     assert glossary.components["button"].description in body
-    assert glossary.components["toast"].description not in body  # 안 나온 컴포넌트는 생략
     assert '"id": "a"' in msgs[-1]["content"]
     assert "⟦" in msgs[0]["content"]  # 보존 지시
 
@@ -24,6 +23,13 @@ def test_items_json_is_valid(glossary):
     msgs = build_messages([MaskedItem("a", "⟦0⟧님", ComponentType.TOAST, "결제 완료 화면")], Tone.FRIENDLY, glossary)
     payload = msgs[-1]["content"].split("<items>")[1].split("</items>")[0]
     assert json.loads(payload) == [{"id": "a", "text": "⟦0⟧님", "component_type": "toast", "context": "결제 완료 화면"}]
+
+
+def test_system_prompt_is_static_for_cache(glossary):
+    a = build_messages([MaskedItem("a", "x", ComponentType.BUTTON, None)], Tone.FRIENDLY, glossary)
+    b = build_messages([MaskedItem("b", "y", ComponentType.TOAST, "ctx")], Tone.FORMAL, glossary, {"b": "n"})
+    assert a[0]["content"] == b[0]["content"]
+    assert "목표 톤" in b[-1]["content"] and glossary.tones["formal"].label in b[-1]["content"]
 
 
 def test_auto_includes_all_component_descriptions(glossary):
