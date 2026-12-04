@@ -97,7 +97,7 @@ koux eval eval/final2.jsonl --auto --batch 5          # 훅과 같은 조건
 koux eval eval/holdout.jsonl --auto --batch 5 --shuffle 1 --repeat 3 --out r.json
 ```
 
-- `eval/holdout.jsonl`, `eval/final.jsonl`: 튜닝용(dev). `eval/final2.jsonl`: 최종 판정용. 세 셋 모두 프롬프트 예시와 겹치지 않는지 테스트로 검사합니다.
+- `eval/holdout.jsonl`, `eval/final.jsonl`, `eval/final2.jsonl`: 모두 프롬프트 예시와 겹치지 않는지 테스트로 검사합니다. final2는 2026-12-05 판정에 쓴 뒤 실패 사례를 확인했으므로 이제 튜닝용입니다. 다음 판정은 새 셋으로 합니다.
 - 기존 `eval/evalset.jsonl`은 프롬프트 예시와 겹쳐서 판단력 측정에 쓰지 않습니다.
 
 맥 24GB, `gemma3:12b`, 배치 5 기준(2026-12-05, final2 80건)은 다음과 같습니다.
