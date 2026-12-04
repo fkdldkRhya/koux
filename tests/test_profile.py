@@ -1,0 +1,95 @@
+"""저장소 기존 문구로 프로필(말투·단어·품질·용어 후보)을 만든다."""
+
+import json
+import subprocess
+
+from fakes import FakeAdapter, request_items
+from koux.engine import Engine
+from koux.profile import axis, build_profile, collect_strings, speech_style
+from koux.projectcfg import load_project_config
+
+
+def make_repo(tmp_path, files: dict[str, str]):
+    r = tmp_path / "repo"
+    r.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=r, check=True)
+    for name, body in files.items():
+        p = r / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(body, encoding="utf-8")
+    return r
+
+
+def jsx(texts):
+    return "".join(f"<p>{t}</p>\n" for t in texts)
+
+
+def adapter(change_every=0, terms=()):
+    """검수 요청은 change_every번째마다 고치고, 용어 요청에는 terms를 답한다."""
+    seen = [0]
+
+    def fn(messages):
+        content = messages[-1]["content"]
+        if "<candidates>" in content:
+            return json.dumps({"terms": list(terms)}, ensure_ascii=False)
+        if "<review>" in content:
+            return json.dumps({"rules": {}})
+        out = []
+        for i in request_items(messages):
+            seen[0] += 1
+            new = i["text"] + " 수정" if change_every and seen[0] % change_every == 0 else i["text"]
+            out.append({"id": i["id"], "polished": new, "reason": "r" if new != i["text"] else ""})
+        return json.dumps({"items": out}, ensure_ascii=False)
+
+    return FakeAdapter(fn)
+
+
+HAEYO = [f"{n}번 항목을 저장했어요" for n in range(20)]
+
+
+def test_speech_style():
+    assert speech_style("저장했어요") == "haeyo" and speech_style("저장할까요?") == "haeyo"
+    assert speech_style("저장했습니다.") == "hapsho" and speech_style("삭제하시겠습니까?") == "hapsho"
+    assert speech_style("저장") is None and speech_style("다시 시도하세요") is None  # ~세요는 두 말투 모두에서 쓴다
+
+
+def test_axis():
+    assert axis(["a", "a", "b", None]) == ("a", 2 / 3)
+    assert axis([None]) == (None, 0.0)
+
+
+def test_collect_skips_tests_generated_and_dupes(tmp_path):
+    r = make_repo(tmp_path, {"src/A.tsx": jsx(["저장했어요", "저장했어요"]), "src/A.test.tsx": jsx(["테스트 문구예요"]),
+                             "src/generated/s.ts": 'export const A = "생성된 문구";\n', "src/B.tsx": jsx(["저장했어요", "취소했어요"])})
+    got = collect_strings(r, load_project_config(r))
+    assert sorted(t for t, _ in got) == ["저장했어요", "취소했어요"]
+
+
+async def test_build_profile_scores_and_follows(tmp_path, settings, glossary):
+    r = make_repo(tmp_path, {f"src/P{k}.tsx": jsx(HAEYO[k * 5 : k * 5 + 5]) for k in range(4)})
+    p = await build_profile(r, load_project_config(r), Engine(adapter(), glossary, settings), settings)
+    assert p["strings"] == 20 and p["quality"] == 1.0
+    assert p["tone"] == {"value": "friendly", "consistency": 1.0, "follow": 1.0}
+    assert 1 <= len(p["samples"]) <= 3
+
+
+async def test_low_quality_lowers_follow(tmp_path, settings, glossary):
+    r = make_repo(tmp_path, {f"src/P{k}.tsx": jsx(HAEYO[k * 5 : k * 5 + 5]) for k in range(4)})
+    p = await build_profile(r, load_project_config(r), Engine(adapter(change_every=2), glossary, settings), settings)
+    assert p["quality"] == round(0.5 / (1 - settings.profile_fp), 2)
+    assert p["tone"]["follow"] < 0.7
+
+
+async def test_insufficient_strings(tmp_path, settings, glossary):
+    r = make_repo(tmp_path, {"src/A.tsx": jsx(HAEYO[:10])})
+    eng = Engine(adapter(), glossary, settings)
+    p = await build_profile(r, load_project_config(r), eng, settings)
+    assert p["insufficient"] and p["strings"] == 10 and eng.adapter.calls == []
+
+
+async def test_term_candidates_only_from_counted_list(tmp_path, settings, glossary):
+    texts = [f"레이저 커팅 {n}건을 접수했어요" for n in range(18)]
+    r = make_repo(tmp_path, {f"src/P{k}.tsx": jsx(texts[k * 6 : k * 6 + 6]) for k in range(3)})
+    p = await build_profile(r, load_project_config(r), Engine(adapter(terms=["레이저 커팅", "절삭"]), glossary, settings), settings)
+    terms = {c["term"]: c for c in p["term_candidates"]}
+    assert set(terms) == {"레이저 커팅"} and terms["레이저 커팅"]["files"] == 3 and terms["레이저 커팅"]["count"] == 18

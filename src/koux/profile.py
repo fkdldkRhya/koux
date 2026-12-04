@@ -1,0 +1,177 @@
+"""저장소의 기존 문구로 프로젝트 프로필을 만든다: 말투·단어 관례, 품질 점수, 중요 용어 후보.
+
+세는 일은 코드가 하고, LLM은 품질 표본 검수와 용어 후보 고르기에만 쓴다.
+"""
+
+import json
+import random
+import re
+import subprocess
+from collections import Counter, defaultdict
+from datetime import date
+from pathlib import Path
+
+from koux.adapters.base import AdapterError
+from koux.config import Settings
+from koux.hooks.extract import extract_strings, is_target, is_test_file
+from koux.jsonparse import extract_json
+from koux.prompt import _template
+from koux.projectcfg import MAX_SAMPLES, MAX_TERMS, MIN_STRINGS, ProjectConfig
+from koux.types import ComponentType, CopyItem, Tone
+
+_TRAIL = ".!?…~ \t\n)\"'」』"
+_HAPSHO = re.compile(r"(니다|니까|십시오)$")
+_HAEYO = re.compile(r"(?<!세)요$")
+STYLE_TONE = {"haeyo": Tone.FRIENDLY, "hapsho": Tone.B2B}
+WORD_GROUPS: list[list[str]] = [
+    ["삭제", "제거"], ["수정", "편집"], ["업로드", "올리기"], ["다운로드", "내려받기"], ["로그인", "로그 인"],
+    ["회원가입", "가입하기"], ["설정", "환경설정"], ["검색", "찾기"], ["불러오기", "가져오기"], ["보내기", "전송"],
+]
+MIN_WORD_USES = 5
+TERM_MIN_COUNT, TERM_MIN_FILES, TERM_POOL = 5, 3, 60
+_TOKEN = re.compile(r"[가-힣A-Za-z][가-힣A-Za-z0-9-]{1,11}")
+_PARTICLE = re.compile(r"(으로|에서|에게|까지|부터|이나|이랑|을|를|이|가|은|는|에|의|로|와|과|도|만)$")
+# 어느 서비스에나 나오는 UI 단어: 용어 후보에서 뺀다
+_COMMON = set(
+    "저장 확인 취소 삭제 수정 입력 선택 다시 시도 오류 목록 검색 등록 추가 닫기 완료 실패 성공 없습니다 있습니다 합니다 "
+    "해요 했어요 주세요 하세요 사용 정보 내용 설정 변경 전체 항목 화면 페이지 버튼 이름 날짜 시간 상태 결과 처리 필요 "
+    "가능 불가 요청 확인해 주세요 잠시 후 이미 새로 다음 이전 보기 열기 불러오기 내보내기 업로드 다운로드 로그인 로그아웃".split()
+)
+
+
+def speech_style(text: str) -> str | None:
+    """종결어미로 본 말투. '~세요'는 해요체·합쇼체 화면 모두 쓰므로 판정하지 않는다."""
+    s = text.strip().rstrip(_TRAIL)
+    if _HAPSHO.search(s):
+        return "hapsho"
+    if _HAEYO.search(s):
+        return "haeyo"
+    return None
+
+
+def axis(values: list[str | None]) -> tuple[str | None, float]:
+    """(가장 많은 값, 그 비율). 값이 없는 항목은 세지 않는다."""
+    c = Counter(v for v in values if v)
+    if not c:
+        return None, 0.0
+    top, n = c.most_common(1)[0]
+    return top, n / sum(c.values())
+
+
+def _files(root: Path) -> list[Path]:
+    try:
+        out = subprocess.run(["git", "ls-files", "-co", "--exclude-standard"], cwd=root, capture_output=True, text=True, check=True).stdout
+        return [root / f for f in out.splitlines() if f]
+    except (OSError, subprocess.CalledProcessError):
+        return [p for p in root.rglob("*") if p.is_file()]
+
+
+def collect_strings(root: Path, cfg: ProjectConfig) -> list[tuple[str, str]]:
+    """(문구, 처음 나온 파일). 대상 파일만, 테스트·생성 코드 제외, 같은 문구는 한 번."""
+    seen: dict[str, str] = {}
+    for p in _files(Path(root)):
+        if not p.is_file() or not is_target(p, cfg) or is_test_file(p, cfg.root):
+            continue
+        try:
+            src = p.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        for f in extract_strings(p, src):
+            seen.setdefault(f.text, str(p.relative_to(root)))
+    return list(seen.items())
+
+
+def _occurrences(root: Path, cfg: ProjectConfig) -> list[tuple[str, str]]:
+    """용어 횟수는 중복을 합치지 않고 센다: (문구, 파일) 전부."""
+    out = []
+    for p in _files(Path(root)):
+        if p.is_file() and is_target(p, cfg) and not is_test_file(p, cfg.root):
+            try:
+                out += [(f.text, str(p)) for f in extract_strings(p, p.read_text(encoding="utf-8"))]
+            except (OSError, UnicodeDecodeError):
+                continue
+    return out
+
+
+def _tokens(text: str) -> list[str]:
+    toks = []
+    for t in _TOKEN.findall(text):
+        stripped = _PARTICLE.sub("", t) if re.match(r"[가-힣]", t) else t
+        toks.append(stripped if len(stripped) >= 2 else t)
+    return toks
+
+
+def _term_pool(occ: list[tuple[str, str]]) -> dict[str, tuple[int, int]]:
+    count, files = Counter(), defaultdict(set)
+    for text, f in occ:
+        toks = _tokens(text)
+        for g in [*toks, *(f"{a} {b}" for a, b in zip(toks, toks[1:]))]:
+            count[g] += 1
+            files[g].add(f)
+    ok = {g: (n, len(files[g])) for g, n in count.items()
+          if n >= TERM_MIN_COUNT and len(files[g]) >= TERM_MIN_FILES and not set(g.split()) <= _COMMON and not g.isdigit()}
+    return dict(sorted(ok.items(), key=lambda kv: -kv[1][0])[:TERM_POOL])
+
+
+async def _pick_terms(engine, settings: Settings, pool: dict[str, tuple[int, int]]) -> list[dict]:
+    if not pool:
+        return []
+    user = _template("terms.md").substitute(candidates_json=json.dumps(list(pool), ensure_ascii=False))
+    try:
+        raw = await engine.adapter.generate([{"role": "user", "content": user}], temperature=settings.temperature, max_tokens=512, json_mode=True)
+        picked = extract_json(raw).get("terms") or []
+    except (AdapterError, ValueError, AttributeError):
+        return []
+    out = [{"term": t, "count": pool[t][0], "files": pool[t][1]} for t in dict.fromkeys(picked) if isinstance(t, str) and t in pool]
+    return out[:MAX_TERMS]
+
+
+def _sample(strings: list[tuple[str, str]], n: int) -> list[str]:
+    """파일을 돌아가며 골라 한 파일에 몰리지 않게 한다."""
+    by_file: dict[str, list[str]] = defaultdict(list)
+    for t, f in strings:
+        by_file[f].append(t)
+    rnd = random.Random(1)
+    queues = [rnd.sample(v, len(v)) for _, v in sorted(by_file.items())]
+    rnd.shuffle(queues)
+    out: list[str] = []
+    while len(out) < n and any(queues):
+        for q in queues:
+            if q and len(out) < n:
+                out.append(q.pop())
+    return out
+
+
+async def build_profile(root: Path, cfg: ProjectConfig, engine, settings: Settings) -> dict:
+    """.koux.yaml의 auto: 블록에 쓸 프로필."""
+    strings = collect_strings(root, cfg)
+    head = {"generated": date.today().isoformat(), "strings": len(strings)}
+    if len(strings) < MIN_STRINGS:
+        return {**head, "insufficient": True}
+    texts = [t for t, _ in strings]
+    style, consistency = axis([speech_style(t) for t in texts])
+    judge_tone = STYLE_TONE.get(style, settings.default_tone)  # 저장소 자신의 말투로 판정: 기본 톤과 달라서 고친 것은 품질 감점이 아니다
+
+    sample = _sample(strings, settings.profile_sample)
+    items = [CopyItem(id=str(i), text=t, component_type=ComponentType.AUTO) for i, t in enumerate(sample)]
+    outs, _ = await engine.run(items, judge_tone, verify=True)
+    judged = [o for o in outs if not o.fallback_reason]
+    q = sum(not o.changed for o in judged) / len(judged) if judged else 0.0
+    quality = round(min(1.0, q / (1 - settings.profile_fp)), 2)
+
+    prof = {**head, "quality": quality}
+    if style:
+        prof["tone"] = {"value": STYLE_TONE[style].value, "consistency": round(consistency, 2), "follow": round(consistency * quality, 2)}
+        good = [o.original for o in judged if not o.changed and speech_style(o.original) == style]
+        prof["samples"] = sorted(good, key=len)[:MAX_SAMPLES]
+    words = {}
+    for group in WORD_GROUPS:
+        uses = Counter({w: sum(w in t for t in texts) for w in group})
+        total = sum(uses.values())
+        if total >= MIN_WORD_USES:
+            top, n = uses.most_common(1)[0]
+            words[top] = round(n / total * quality, 2)
+    if words:
+        prof["words"] = words
+    prof["term_candidates"] = await _pick_terms(engine, settings, _term_pool(_occurrences(root, cfg)))
+    return prof
