@@ -16,7 +16,8 @@ _PATTERNS = [
     r"</?[A-Za-z][\w-]*(?:\s[^<>]*)?/?>",  # <b>, </b>, <br/>
     r"</?\d+>",  # i18next <1></1>
 ]
-_TOKEN_RE = re.compile("|".join(f"(?:{p})" for p in _PATTERNS))
+_ONE = "|".join(f"(?:{p})" for p in _PATTERNS)
+_TOKEN_RE = re.compile(f"(?:{_ONE})+")  # 맞붙은 토큰(<b>{name}</b>)은 자리표시자 하나로
 _MARK_RE = re.compile(r"⟦(\d+)⟧")
 
 

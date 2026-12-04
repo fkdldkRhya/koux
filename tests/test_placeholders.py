@@ -39,3 +39,13 @@ def test_protects_optional_chaining_and_index_expressions():
 
     assert protect("{user?.name}님 안녕하세요")[1] == ["{user?.name}"]
     assert protect("{items[0].title} 외 {count - 1}건")[1] == ["{items[0].title}", "{count - 1}"]
+
+
+def test_adjacent_tokens_become_one_placeholder():  # ⟦0⟧⟦1⟧⟦2⟧처럼 붙어 있으면 모델이 하나를 빠뜨린다
+    masked, tokens = protect("<b>{name}</b>님이 초대되었습니다")
+    assert (masked, tokens) == ("⟦0⟧님이 초대되었습니다", ["<b>{name}</b>"])
+    assert restore("⟦0⟧님을 초대했어요", tokens) == "<b>{name}</b>님을 초대했어요"
+
+
+def test_tokens_separated_by_text_stay_apart():
+    assert protect("{a} 그리고 {b}")[1] == ["{a}", "{b}"]
