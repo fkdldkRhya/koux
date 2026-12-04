@@ -86,3 +86,17 @@ def test_label_derived_from_expected_for_dev_set(tmp_path, settings, glossary):
     rows = [{"id": "1", "text": "이 줄을 뺍니다", "component_type": "button", "expected": "줄 삭제"}]
     rep = asyncio.run(run_eval(eng, write(tmp_path, rows), Tone.FRIENDLY))
     assert (rep.recalled, rep.change_total, rep.exact_match) == (1, 1, 1)
+
+
+def test_shuffle_mixes_batches_deterministically(tmp_path, settings, glossary):
+    rows = [row(i, f"유지{i}", "keep") for i in range(10)] + [row(i + 10, f"고칠{i}", "change") for i in range(10)]
+    p = write(tmp_path, rows)
+
+    def batches(seed):
+        adapter = FakeAdapter(replacer({}))
+        asyncio.run(run_eval(Engine(adapter, glossary, settings), p, Tone.FRIENDLY, batch=5, shuffle=seed))
+        return [[i["text"] for i in request_items(m)] for m in adapter.calls]
+
+    first = batches(1)
+    assert first == batches(1) and first != batches(None)
+    assert any({t[:2] for t in b} == {"유지", "고칠"} for b in first)

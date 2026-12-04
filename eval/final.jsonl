@@ -1,0 +1,80 @@
+{"id": "f01", "text": "대출 신청을 접수했습니다. 심사 결과는 문자로 안내해 드리겠습니다.", "component_type": "general", "tone": "formal", "label": "keep", "expected": "대출 신청을 접수했습니다. 심사 결과는 문자로 안내해 드리겠습니다."}
+{"id": "f02", "text": "선택한 기간에 데이터가 없습니다. 기간을 바꿔 다시 조회하세요.", "component_type": "empty_state", "tone": "b2b", "label": "keep", "expected": "선택한 기간에 데이터가 없습니다. 기간을 바꿔 다시 조회하세요."}
+{"id": "f03", "text": "입력한 주민등록번호가 올바르지 않습니다. 13자리를 다시 확인해 주십시오.", "component_type": "error", "tone": "formal", "label": "keep", "expected": "입력한 주민등록번호가 올바르지 않습니다. 13자리를 다시 확인해 주십시오."}
+{"id": "f04", "text": "구독을 취소하는 경우, 당신은 모든 혜택에 대한 접근 권한을 잃게 됩니다.", "component_type": "modal_body", "tone": "friendly", "label": "change"}
+{"id": "f05", "text": "이 사진을 삭제할까요?", "component_type": "modal_title", "tone": "friendly", "label": "keep", "expected": "이 사진을 삭제할까요?"}
+{"id": "f06", "text": "카드 해지할래요?", "component_type": "modal_title", "tone": "formal", "label": "change"}
+{"id": "f07", "text": "이메일 주소를 입력합니다", "component_type": "label", "tone": "friendly", "label": "change"}
+{"id": "f08", "text": "배송지", "component_type": "label", "tone": "friendly", "label": "keep", "expected": "배송지"}
+{"id": "f09", "text": "쿠폰이 성공적으로 적용되었습니다!", "component_type": "toast", "tone": "friendly", "label": "change"}
+{"id": "f10", "text": "목록을 최신순으로 정렬해요", "component_type": "tooltip", "tone": "friendly", "label": "keep", "expected": "목록을 최신순으로 정렬해요"}
+{"id": "f11", "text": "당신의 프로필이 성공적으로 업데이트되었습니다.", "component_type": "toast", "tone": "friendly", "label": "change"}
+{"id": "f12", "text": "상품명이나 브랜드로 검색", "component_type": "placeholder", "tone": "friendly", "label": "keep", "expected": "상품명이나 브랜드로 검색", "context": "쇼핑앱 상단 검색창"}
+{"id": "f13", "text": "결제가 끝나면 문자로 알려 드릴게요.", "component_type": "general", "tone": "friendly", "label": "keep", "expected": "결제가 끝나면 문자로 알려 드릴게요."}
+{"id": "f14", "text": "<b>{name}</b>님의 초대를 수락하는 것은 팀 데이터에 대한 접근을 허용합니다.", "component_type": "modal_body", "tone": "friendly", "label": "change", "context": "팀 초대 수락 확인 창"}
+{"id": "f15", "text": "%s 님에 의해 문서가 수정되었습니다.", "component_type": "general", "tone": "friendly", "label": "change"}
+{"id": "f16", "text": "권한이 없어 이 프로젝트를 볼 수 없습니다. 관리자에게 접근 권한을 요청하세요.", "component_type": "error", "tone": "b2b", "label": "keep", "expected": "권한이 없어 이 프로젝트를 볼 수 없습니다. 관리자에게 접근 권한을 요청하세요.", "context": "협업 툴에서 초대받지 않은 프로젝트 링크를 열었을 때"}
+{"id": "f17", "text": "아직 등록된 멤버가 없네요! 멤버를 초대해 볼까요?", "component_type": "empty_state", "tone": "b2b", "label": "change"}
+{"id": "f18", "text": "주문을 확인합니다", "component_type": "button", "tone": "friendly", "label": "change"}
+{"id": "f19", "text": "설정이 저장되었어요!", "component_type": "toast", "tone": "b2b", "label": "change"}
+{"id": "f20", "text": "오류가 발생했습니다.", "component_type": "error", "tone": "friendly", "label": "change"}
+{"id": "f21", "text": "영수증 사진 첨부", "component_type": "button", "tone": "friendly", "label": "keep", "expected": "영수증 사진 첨부"}
+{"id": "f22", "text": "이름을 입력하시오", "component_type": "placeholder", "tone": "friendly", "label": "change"}
+{"id": "f23", "text": "예: 서울시 마포구 월드컵로 12", "component_type": "placeholder", "tone": "friendly", "label": "keep", "expected": "예: 서울시 마포구 월드컵로 12", "context": "배송지 추가 화면의 도로명 주소 입력란"}
+{"id": "f24", "text": "워크스페이스의 이름은 무엇인가요?", "component_type": "label", "tone": "b2b", "label": "change"}
+{"id": "f25", "text": "읽음 표시", "component_type": "tooltip", "tone": "friendly", "label": "keep", "expected": "읽음 표시"}
+{"id": "f26", "text": "앗, 뭔가 잘못됐네요 ㅠㅠ", "component_type": "error", "tone": "b2b", "label": "change"}
+{"id": "f27", "text": "비밀번호가 일치하지 않아요. 다시 입력해 주세요.", "component_type": "error", "tone": "friendly", "label": "keep", "expected": "비밀번호가 일치하지 않아요. 다시 입력해 주세요."}
+{"id": "f28", "text": "플레이리스트를 친구에게 공유해요", "component_type": "tooltip", "tone": "friendly", "label": "keep", "expected": "플레이리스트를 친구에게 공유해요"}
+{"id": "f29", "text": "{{count}}건의 거래 내역에 대한 조회가 수행되었습니다.", "component_type": "general", "tone": "formal", "label": "change"}
+{"id": "f30", "text": "해당 조건에 부합하는 검색 결과가 존재하지 않습니다.", "component_type": "empty_state", "tone": "friendly", "label": "change"}
+{"id": "f31", "text": "인터넷 연결이 불안정해요. 연결 상태를 확인하고 다시 시도해 주세요.", "component_type": "error", "tone": "friendly", "label": "keep", "expected": "인터넷 연결이 불안정해요. 연결 상태를 확인하고 다시 시도해 주세요."}
+{"id": "f32", "text": "%s님, 오늘도 반가워요!", "component_type": "general", "tone": "friendly", "label": "keep", "expected": "%s님, 오늘도 반가워요!"}
+{"id": "f33", "text": "이체 한도를 변경하려면 본인 인증이 필요합니다.", "component_type": "modal_body", "tone": "formal", "label": "keep", "expected": "이체 한도를 변경하려면 본인 인증이 필요합니다.", "context": "은행 앱 이체 한도 설정"}
+{"id": "f34", "text": "{count}개의 항목이 장바구니에 추가되었습니다.", "component_type": "toast", "tone": "friendly", "label": "change"}
+{"id": "f35", "text": "클릭하여 즐겨찾기에 추가하십시오.", "component_type": "tooltip", "tone": "friendly", "label": "change"}
+{"id": "f36", "text": "데이터가 존재하지 않습니다.", "component_type": "empty_state", "tone": "friendly", "label": "change"}
+{"id": "f37", "text": "장바구니 담기", "component_type": "button", "tone": "friendly", "label": "keep", "expected": "장바구니 담기"}
+{"id": "f38", "text": "삭제에 대한 확인", "component_type": "modal_title", "tone": "friendly", "label": "change", "context": "장바구니 상품 삭제 확인 창"}
+{"id": "f39", "text": "자동이체를 해지하시겠습니까?", "component_type": "modal_title", "tone": "formal", "label": "keep", "expected": "자동이체를 해지하시겠습니까?"}
+{"id": "f40", "text": "이 작업은 되돌려질 수 없습니다.", "component_type": "modal_body", "tone": "friendly", "label": "change", "context": "메모 앱에서 폴더 삭제 확인 창"}
+{"id": "f41", "text": "변경 사항을 저장하지 않고 나갈까요?", "component_type": "modal_title", "tone": "friendly", "label": "keep", "expected": "변경 사항을 저장하지 않고 나갈까요?", "context": "프로필 편집 중 뒤로 가기를 눌렀을 때"}
+{"id": "f42", "text": "변경 사항 저장됨", "component_type": "toast", "tone": "b2b", "label": "keep", "expected": "변경 사항 저장됨"}
+{"id": "f43", "text": "예: 행복한고양이", "component_type": "placeholder", "tone": "friendly", "label": "keep", "expected": "예: 행복한고양이"}
+{"id": "f44", "text": "파일이 너무 커요. 20MB 이하 파일만 올릴 수 있어요.", "component_type": "error", "tone": "friendly", "label": "keep", "expected": "파일이 너무 커요. 20MB 이하 파일만 올릴 수 있어요."}
+{"id": "f45", "text": "검색어를 입력하세요...", "component_type": "placeholder", "tone": "friendly", "label": "change"}
+{"id": "f46", "text": "API 키", "component_type": "label", "tone": "b2b", "label": "keep", "expected": "API 키"}
+{"id": "f47", "text": "잘못된 쿠폰 코드가 입력되었습니다.", "component_type": "error", "tone": "friendly", "label": "change"}
+{"id": "f48", "text": "당신의 위시리스트는 비어 있습니다.", "component_type": "empty_state", "tone": "friendly", "label": "change"}
+{"id": "f49", "text": "송금을 완료했습니다.", "component_type": "toast", "tone": "formal", "label": "keep", "expected": "송금을 완료했습니다."}
+{"id": "f50", "text": "생년월일을 선택해 주세요.", "component_type": "label", "tone": "friendly", "label": "change"}
+{"id": "f51", "text": "휴대폰 번호", "component_type": "label", "tone": "friendly", "label": "keep", "expected": "휴대폰 번호"}
+{"id": "f52", "text": "이 버튼은 파일을 공유하는 데 사용됩니다.", "component_type": "tooltip", "tone": "friendly", "label": "change"}
+{"id": "f53", "text": "구독을 해지할까요?", "component_type": "modal_title", "tone": "friendly", "label": "keep", "expected": "구독을 해지할까요?"}
+{"id": "f54", "text": "여기에 메모 내용을 입력해 주세요...", "component_type": "placeholder", "tone": "friendly", "label": "change", "context": "배송 요청 사항 입력란"}
+{"id": "f55", "text": "쿠폰 {count}장을 받았어요", "component_type": "toast", "tone": "friendly", "label": "keep", "expected": "쿠폰 {count}장을 받았어요"}
+{"id": "f56", "text": "인증번호 틀림", "component_type": "error", "tone": "formal", "label": "change"}
+{"id": "f57", "text": "아직 주문한 상품이 없어요. 마음에 드는 상품을 찾아보세요.", "component_type": "empty_state", "tone": "friendly", "label": "keep", "expected": "아직 주문한 상품이 없어요. 마음에 드는 상품을 찾아보세요."}
+{"id": "f58", "text": "저장하기를 클릭하세요", "component_type": "button", "tone": "friendly", "label": "change"}
+{"id": "f59", "text": "알림을 꺼 두면 새 메시지가 와도 소리가 나지 않아요.", "component_type": "general", "tone": "friendly", "label": "keep", "expected": "알림을 꺼 두면 새 메시지가 와도 소리가 나지 않아요."}
+{"id": "f60", "text": "계정 삭제를 진행하는 것에 대해 확실합니까?", "component_type": "modal_title", "tone": "friendly", "label": "change"}
+{"id": "f61", "text": "파일 <b>3개</b>를 올렸어요", "component_type": "toast", "tone": "friendly", "label": "keep", "expected": "파일 <b>3개</b>를 올렸어요"}
+{"id": "f62", "text": "리뷰 사진 올리기", "component_type": "button", "tone": "friendly", "label": "keep", "expected": "리뷰 사진 올리기"}
+{"id": "f63", "text": "비밀번호 변경이 완료되어졌습니다.", "component_type": "toast", "tone": "friendly", "label": "change"}
+{"id": "f64", "text": "이체 완료했어요~", "component_type": "toast", "tone": "formal", "label": "change"}
+{"id": "f65", "text": "사용자가 유효하지 않은 이메일 형식을 입력하였습니다.", "component_type": "error", "tone": "friendly", "label": "change"}
+{"id": "f66", "text": "귀하의 요청이 처리되었습니다.", "component_type": "general", "tone": "friendly", "label": "change"}
+{"id": "f67", "text": "{name}님을 초대했어요", "component_type": "toast", "tone": "friendly", "label": "keep", "expected": "{name}님을 초대했어요"}
+{"id": "f68", "text": "해지해도 {date}까지는 프리미엄 기능을 쓸 수 있어요.", "component_type": "modal_body", "tone": "friendly", "label": "keep", "expected": "해지해도 {date}까지는 프리미엄 기능을 쓸 수 있어요.", "context": "음악 스트리밍 구독 해지 확인 창"}
+{"id": "f69", "text": "CSV 내보내기", "component_type": "button", "tone": "b2b", "label": "keep", "expected": "CSV 내보내기"}
+{"id": "f70", "text": "삭제한 사진은 복구할 수 없어요.", "component_type": "modal_body", "tone": "friendly", "label": "keep", "expected": "삭제한 사진은 복구할 수 없어요.", "context": "앨범 앱에서 사진 삭제 확인 창"}
+{"id": "f71", "text": "이 기능은 프리미엄 사용자들에 의해서만 사용될 수 있습니다.", "component_type": "general", "tone": "friendly", "label": "change"}
+{"id": "f72", "text": "검색 결과가 없어요. 다른 검색어로 찾아보세요.", "component_type": "empty_state", "tone": "friendly", "label": "keep", "expected": "검색 결과가 없어요. 다른 검색어로 찾아보세요."}
+{"id": "f73", "text": "저장한 레시피가 없어요. 마음에 드는 레시피에서 하트를 눌러 보세요.", "component_type": "empty_state", "tone": "friendly", "label": "keep", "expected": "저장한 레시피가 없어요. 마음에 드는 레시피에서 하트를 눌러 보세요."}
+{"id": "f74", "text": "보고서를 다운로드합니다", "component_type": "button", "tone": "b2b", "label": "change"}
+{"id": "f75", "text": "배송 메모의 내용", "component_type": "label", "tone": "friendly", "label": "change"}
+{"id": "f76", "text": "결제가 실패되었습니다.", "component_type": "error", "tone": "friendly", "label": "change"}
+{"id": "f77", "text": "당신의 계좌는 일시적으로 정지되었습니다.", "component_type": "modal_body", "tone": "formal", "label": "change", "context": "증권 앱 계좌 상태 안내 창"}
+{"id": "f78", "text": "주소를 저장했어요", "component_type": "toast", "tone": "friendly", "label": "keep", "expected": "주소를 저장했어요"}
+{"id": "f79", "text": "다음 단계로 진행하시겠습니까?", "component_type": "button", "tone": "friendly", "label": "change"}
+{"id": "f80", "text": "주문 내역 보기", "component_type": "button", "tone": "friendly", "label": "keep", "expected": "주문 내역 보기"}

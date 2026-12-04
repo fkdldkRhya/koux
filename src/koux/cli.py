@@ -83,6 +83,7 @@ def eval_cmd(
     auto: bool = typer.Option(False, "--auto", help="컴포넌트를 알려 주지 않고 모델이 추론하게 함 (훅과 같은 조건)"),
     temperature: float | None = typer.Option(None, "--temperature", help="샘플링 온도 (기본: 설정값)"),
     seed: int | None = typer.Option(None, "--seed", help="재현용 시드"),
+    shuffle: int | None = typer.Option(None, "--shuffle", help="톤별로 섞어서 배치를 구성 (값은 섞기 시드)"),
     out: Path | None = typer.Option(None, "--out", help="요약을 JSON으로 저장"),
 ) -> None:
     """평가셋을 돌려 품질 지표를 합격선과 비교한다."""
@@ -95,7 +96,7 @@ def eval_cmd(
     engine = build_engine(settings, quiet=True)
     con = make_console()
     with con.status(f"{settings.model}로 평가 중… (배치 {batch}, {repeat}회)"):
-        rep = asyncio.run(run_eval(engine, path, settings.default_tone, batch=batch, repeat=repeat, auto_component=auto))
+        rep = asyncio.run(run_eval(engine, path, settings.default_tone, batch=batch, repeat=repeat, auto_component=auto, shuffle=shuffle))
     tbl = Table(box=box.SIMPLE_HEAD, show_lines=False)
     for col in ("id", "컴포넌트", "원문", "제안", "정답", ""):
         tbl.add_column(col)
@@ -136,7 +137,7 @@ def eval_cmd(
     title = f"평가 결과 · {settings.model} · {len(rep.rows)}건 · 배치 {batch}"
     con.print(Panel(summary, title=title, title_align="left", box=box.ROUNDED, border_style="#8B5CF6", expand=False))
     if out:
-        out.write_text(json.dumps(_summary(rep, settings.model, batch, repeat, auto), ensure_ascii=False, indent=1), encoding="utf-8")
+        out.write_text(json.dumps(_summary(rep, settings.model, batch, repeat, auto) | {"shuffle": shuffle, "temperature": settings.temperature}, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
 def _summary(rep, model: str, batch: int, repeat: int, auto: bool) -> dict:

@@ -1,6 +1,7 @@
 """평가셋 실행: 과교정·변수 보존·지연·정답 일치."""
 
 import json
+import random
 import statistics
 import time
 from dataclasses import dataclass, field
@@ -88,13 +89,18 @@ def _label(r: dict) -> str | None:
 
 
 async def run_eval(
-    engine: Engine, path: Path, tone_default: Tone, *, batch: int = 1, repeat: int = 1, auto_component: bool = False
+    engine: Engine, path: Path, tone_default: Tone, *, batch: int = 1, repeat: int = 1, auto_component: bool = False,
+    shuffle: int | None = None,
 ) -> EvalReport:
     """평가셋을 톤별로 묶어 batch개씩 한 번에 보낸다. 엔진의 batch_size는 batch 이상이어야 한 호출로 나간다."""
     data = [json.loads(l) for l in Path(path).read_text(encoding="utf-8").splitlines() if l.strip()]
     groups: dict[Tone, list[dict]] = {}
     for r in data:
         groups.setdefault(Tone(r.get("tone") or tone_default), []).append(r)
+    if shuffle is not None:  # 파일 순서(유지 → 고칠)대로 자르면 배치 구성이 한쪽으로 쏠린다
+        rng = random.Random(shuffle)
+        for rs in groups.values():
+            rng.shuffle(rs)
     rep = EvalReport()
     t_all = 0.0
     seen: dict[str, set[bool]] = {}
