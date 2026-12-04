@@ -173,7 +173,7 @@ def hook(
         elif event in ("post-edit", "after-edit"):
             ev = adapter.parse_edit(payload)
             if ev is not None:
-                msg = core.handle_edit(ev, settings)
+                msg = core.handle_edit(ev, settings, deliver=event == "post-edit")
                 if msg and event == "post-edit":
                     out, code = adapter.feedback_output(msg)
                 elif event == "after-edit":

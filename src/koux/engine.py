@@ -105,6 +105,8 @@ class Engine:
                 try:
                     data = extract_json(raw)
                     rows = data.get("items", []) if isinstance(data, dict) else data
+                    if not isinstance(rows, list):
+                        raise ValueError("items is not a list")
                     by_id = {str(r.get("id")): r for r in rows if isinstance(r, dict)}
                 except ValueError:
                     by_id = None

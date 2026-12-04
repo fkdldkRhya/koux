@@ -10,6 +10,7 @@ from pathlib import Path
 import httpx
 
 from koux.config import Settings
+from koux.hooks.extract import count_open
 from koux.hooks.log import hook_log
 from koux.hooks.refs import find_references
 from koux.hooks.state import PendingIssue, SessionState, text_hash
@@ -43,13 +44,13 @@ def load_job(path: Path) -> dict:
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
-async def _audit(job: dict, settings: Settings, engine) -> AuditResult:
+async def _audit(job: dict, settings: Settings, engine, timeout: float | None = None) -> AuditResult:
     items = [CopyItem(**i) for i in job["items"]]
     tone = Tone(job["tone"])
     if engine is None and settings.server_url:
         headers = {"Authorization": f"Bearer {settings.client_key}"} if settings.client_key else {}
         body = {"items": job["items"], "tone": tone.value, "glossary_overrides": job.get("overrides") or None}
-        async with httpx.AsyncClient(timeout=settings.hook_timeout) as c:
+        async with httpx.AsyncClient(timeout=timeout or settings.hook_timeout) as c:
             r = await c.post(settings.server_url.rstrip("/") + "/v1/audit", json=body, headers=headers)
         r.raise_for_status()
         return AuditResult.model_validate(r.json())
@@ -59,16 +60,16 @@ async def _audit(job: dict, settings: Settings, engine) -> AuditResult:
         engine = build_engine(settings, load_project_config(Path(job["cwd"])), quiet=True)
     return await asyncio.wait_for(
         engine.audit(items, tone, overrides=job.get("overrides") or None, client=f"hook:{job['agent']}"),
-        timeout=settings.hook_timeout,
+        timeout=timeout or settings.hook_timeout,
     )
 
 
-def process(path: Path, settings: Settings, engine=None) -> bool:
+def process(path: Path, settings: Settings, engine=None, timeout: float | None = None) -> bool:
     """작업 하나를 처리하고 상태에 반영. 성공 여부 반환."""
     job = load_job(path)
     t0 = time.perf_counter()
     try:
-        result = asyncio.run(_audit(job, settings, engine))
+        result = asyncio.run(_audit(job, settings, engine, timeout))
         error = None
     except Exception as e:  # 서버 다운·타임아웃 등: 통과(fail-open) 처리용으로 기록만
         result, error = None, f"{type(e).__name__}: {e}"
@@ -89,10 +90,7 @@ def process(path: Path, settings: Settings, engine=None) -> bool:
                 original = src["text"]
                 suggested = clean(iss.suggested, MAX_SUGGESTED)
                 f = Path(src["file"])
-                try:
-                    count = f.read_text(encoding="utf-8").count(original)
-                except OSError:
-                    count = 1
+                count = count_open(f, original)
                 key = PendingIssue.make_key(str(f), original)
                 st.pending[key] = PendingIssue(
                     key=key, file=str(f), line=src.get("line") or 0, original=original, suggested=suggested,

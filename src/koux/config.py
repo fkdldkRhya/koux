@@ -1,4 +1,7 @@
-"""환경변수(KOUX_*)와 .env 기반 설정."""
+"""환경변수(KOUX_*)와 ~/.koux/.env 기반 설정.
+
+현재 디렉터리의 .env는 읽지 않는다: 훅은 편집 중인(신뢰할 수 없을 수도 있는) 저장소에서 실행되므로
+그 저장소가 KOUX_SERVER_URL 등을 바꿔 코드 조각을 다른 곳으로 보내게 해서는 안 된다."""
 
 from pathlib import Path
 from typing import Annotated, Literal
@@ -12,7 +15,7 @@ LogLevel = Literal["quiet", "info", "debug", "trace"]
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_prefix="KOUX_", env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(env_prefix="KOUX_", env_file=Path.home() / ".koux" / ".env", extra="ignore")
 
     # 추론 백엔드
     backend: str = "openai_compat"

@@ -71,7 +71,7 @@ glossary:                 # 기본 glossary에 키 단위로 병합
 | `KOUX_SERVER_URL` / `KOUX_CLIENT_KEY` | (없음) | 훅이 쓸 팀 서버와 키 |
 | `KOUX_HOOK_TIMEOUT` / `KOUX_STOP_WAIT` | `60` / `60` | 백그라운드 검수 타임아웃, 종료 게이트 대기(초) |
 
-훅 진단 로그는 `~/.koux/logs/hook.log`에 남습니다.
+환경변수는 `~/.koux/.env`에 적어 둘 수도 있습니다. 보안상 작업 중인 저장소의 `.env`는 읽지 않습니다. 훅 진단 로그는 `~/.koux/logs/hook.log`에 남습니다.
 
 ## 품질 평가
 

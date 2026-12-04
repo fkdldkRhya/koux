@@ -36,32 +36,44 @@ def _glob(rel: str, pattern: str) -> bool:
     return fnmatch(rel, pattern) or (pattern.startswith("**/") and fnmatch(rel, pattern[3:]))
 
 
-def _is_ko_json(path: Path) -> bool:
+def _rel_parts(path: Path, root: Path | None) -> tuple[str, ...]:
+    """프로젝트 루트 기준 디렉터리 부분. 루트 밖이면 파일명만 본다 (상위 경로 이름에 속지 않게)."""
+    if not Path(path).is_absolute():
+        return Path(path).parts[:-1]
+    if root is not None:
+        try:
+            return Path(path).resolve().relative_to(Path(root).resolve()).parts[:-1]
+        except (ValueError, OSError):
+            pass
+    return ()
+
+
+def _is_ko_json(path: Path, root: Path | None) -> bool:
     if path.suffix != ".json":
         return False
     if _KO_LOCALE.match(path.stem) or path.name.endswith((".ko.json", ".ko-KR.json")):
         return True
-    return any(_KO_LOCALE.match(p) for p in path.parts[:-1])
+    return any(_KO_LOCALE.match(p) for p in _rel_parts(path, root))
 
 
 def is_target(path: Path, cfg: ProjectConfig) -> bool:
     path = Path(path)
-    if any(p in SKIP_DIRS for p in path.parts):
+    if any(p in SKIP_DIRS for p in _rel_parts(path, cfg.root)):
         return False
     rel = _rel(path, cfg.root)
     if any(_glob(rel, pat) for pat in cfg.exclude):
         return False
     if any(_glob(rel, pat) for pat in cfg.include):
         return True
-    return path.suffix in CODE_SUFFIXES or _is_ko_json(path)
+    return path.suffix in CODE_SUFFIXES or _is_ko_json(path, cfg.root)
 
 
-def is_test_file(path: Path) -> bool:
+def is_test_file(path: Path, root: Path | None = None) -> bool:
     path = Path(path)
     name = path.name
     if re.search(r"\.(test|spec|stories|story)\.[^.]+$", name):
         return True
-    return any(p in ("__tests__", "__mocks__", "tests", "test", "e2e", "cypress", "playwright") for p in path.parts[:-1])
+    return any(p in ("__tests__", "__mocks__", "tests", "test", "e2e", "cypress", "playwright") for p in _rel_parts(path, root))
 
 
 # ── 스캐너 ─────────────────────────────────────────────────────────
@@ -202,3 +214,12 @@ def extract_strings(path: Path, full_text: str, changed_text: str | None = None)
         ctx = "\n".join(lines[max(0, line - 6) : line + 5])
         out.append(Found(text=text, line=shown_line, context=ctx, kind=kind))
     return out
+
+
+def count_open(path: Path, original: str) -> int:
+    """파일에 아직 남아 있는(koux-ignore 아닌) 문구 중 원문과 정확히 같은 것의 개수."""
+    try:
+        full = Path(path).read_text(encoding="utf-8")
+    except OSError:
+        return 0
+    return sum(1 for f in extract_strings(Path(path), full) if f.text == original)

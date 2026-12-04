@@ -92,9 +92,18 @@ def test_hook_cli_unknown_agent_passes(runner):
 
 def test_hook_cli_routes_edit(runner, monkeypatch):
     seen = {}
-    monkeypatch.setattr("koux.hooks.core.handle_edit", lambda ev, s: seen.setdefault("ev", ev) and "피드백")
+    monkeypatch.setattr("koux.hooks.core.handle_edit", lambda ev, s, deliver=True: seen.update(ev=ev, deliver=deliver) or "피드백")
     r = runner.invoke(cli.app, ["hook", "claude", "post-edit"], input=json.dumps(fixture("claude_edit.json")))
     assert r.exit_code == 0 and json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"] == "피드백"
+    assert seen["deliver"] is True
+
+
+def test_hook_cli_after_edit_does_not_deliver(runner, monkeypatch):
+    seen = {}
+    monkeypatch.setattr("koux.hooks.core.handle_edit", lambda ev, s, deliver=True: seen.update(deliver=deliver) or "x")
+    payload = {"conversation_id": "c1", "workspace_roots": ["/repo"], "file_path": "/repo/A.tsx", "edits": []}
+    runner.invoke(cli.app, ["hook", "cursor", "after-edit"], input=json.dumps(payload))
+    assert seen["deliver"] is False
 
 
 def test_hook_cli_routes_stop(runner, monkeypatch):

@@ -1,7 +1,9 @@
 """koux install: 설치된 에이전트 감지 + MCP 등록 + 훅 + 규칙 블록 (기존 설정 병합, 백업)."""
 
 import json
+import os
 import shutil
+import tempfile
 from dataclasses import dataclass
 from importlib.resources import files
 from pathlib import Path
@@ -56,10 +58,24 @@ def _read_json(p: Path) -> dict:
     return {}
 
 
-def _write_json(p: Path, data: dict) -> None:
+def _atomic_write(p: Path, text: str) -> None:
+    """임시 파일에 쓴 뒤 교체: 실행 중인 에이전트가 반쯤 쓴 파일을 읽지 않게."""
     _backup(p)
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=f".{p.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        if p.exists():
+            os.chmod(tmp, p.stat().st_mode & 0o777)
+        os.replace(tmp, p)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def _write_json(p: Path, data: dict) -> None:
+    _atomic_write(p, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
 
 
 def _rules_text() -> str:
@@ -144,9 +160,7 @@ def _codex(base: Path, user: bool, server: str | None) -> list[str]:
         entry["command"] = "koux"
         entry["args"] = ["serve", "--transport", "stdio"]
     servers["koux"] = entry
-    _backup(cfg)
-    d.mkdir(parents=True, exist_ok=True)
-    cfg.write_text(tomlkit.dumps(doc), encoding="utf-8")
+    _atomic_write(cfg, tomlkit.dumps(doc))
     hp = d / "hooks.json"
     h = _read_json(hp)
     hooks = h.setdefault("hooks", {})

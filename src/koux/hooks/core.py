@@ -11,7 +11,7 @@ from pathlib import Path
 from koux.config import Settings
 from koux.hooks import worker
 from koux.hooks.agents.base import EditEvent, StopDecision, StopEvent
-from koux.hooks.extract import extract_strings, is_target, is_test_file
+from koux.hooks.extract import count_open, extract_strings, is_target, is_test_file
 from koux.hooks.gitscan import scan_git_changes
 from koux.hooks.log import hook_log
 from koux.hooks.state import Job, PendingIssue, SessionState, text_hash
@@ -19,6 +19,8 @@ from koux.projectcfg import ProjectConfig, load_project_config
 
 MAX_STOP_ROUNDS = 3
 POLL = 0.5
+STOP_BUDGET = 80.0  # 종료 훅 전체 기한(초). 설치 시 훅 타임아웃 90초보다 짧게
+MIN_RETRY = 10.0  # 재시도에 남은 시간이 이보다 적으면 건너뛴다
 
 
 def spawn_worker(job_path: Path) -> None:
@@ -70,21 +72,24 @@ def _abs(path: Path, cwd: Path) -> Path:
     return path if path.is_absolute() else Path(cwd) / path
 
 
-def handle_edit(ev: EditEvent, settings: Settings) -> str | None:
+def handle_edit(ev: EditEvent, settings: Settings, deliver: bool = True) -> str | None:
     try:
         jobs: list[Path] = []
         with SessionState.locked(settings.home, ev.agent, ev.session_id, str(ev.cwd)) as st:
             by_root: dict[Path, tuple[ProjectConfig, list[dict]]] = {}
+            in_flight = {(it["file"], it["text"]) for j in st.jobs.values() if j.status == "running" for it in j.items}
             for ef in ev.files:
                 path = _abs(ef.path, ev.cwd)
                 cfg = load_project_config(path.parent if path.parent.exists() else Path(ev.cwd))
-                if not path.is_file() or not is_target(path, cfg) or is_test_file(path):
+                if not path.is_file() or not is_target(path, cfg) or is_test_file(path, cfg.root):
                     continue
                 full = path.read_text(encoding="utf-8", errors="replace")
                 bucket = by_root.setdefault(cfg.root, (cfg, []))[1]
                 for fd in extract_strings(path, full, ef.changed_text):
                     h = text_hash(fd.text)
                     if h in st.passed or h in st.suggested or PendingIssue.make_key(str(path), fd.text) in st.pending:
+                        continue
+                    if (str(path), fd.text) in in_flight:
                         continue
                     if any(it["text"] == fd.text and it["file"] == str(path) for it in bucket):
                         continue
@@ -99,7 +104,7 @@ def handle_edit(ev: EditEvent, settings: Settings) -> str | None:
                     "job_id": job_id, "agent": ev.agent, "session_id": ev.session_id, "cwd": str(root),
                     "tone": (cfg.tone or settings.default_tone).value, "overrides": cfg.glossary or None, "items": items,
                 }))
-            message = deliver_ready(st)
+            message = deliver_ready(st) if deliver else None
         for jp in jobs:
             spawn_worker(jp)
         hook_log(settings, f"edit {ev.agent}/{ev.session_id} files={len(ev.files)} jobs={len(jobs)} deliver={bool(message)}")
@@ -109,8 +114,8 @@ def handle_edit(ev: EditEvent, settings: Settings) -> str | None:
         return None
 
 
-def _wait_jobs(ev: StopEvent, settings: Settings) -> None:
-    deadline = time.monotonic() + settings.stop_wait
+def _wait_jobs(ev: StopEvent, settings: Settings, budget_end: float) -> None:
+    deadline = min(time.monotonic() + settings.stop_wait, budget_end)
     while True:
         with SessionState.locked(settings.home, ev.agent, ev.session_id, str(ev.cwd)) as st:
             stale = time.time() - settings.hook_timeout - 30
@@ -123,6 +128,7 @@ def _wait_jobs(ev: StopEvent, settings: Settings) -> None:
 def handle_stop(ev: StopEvent, settings: Settings) -> StopDecision:
     if ev.skip:
         return StopDecision(False)
+    budget_end = time.monotonic() + STOP_BUDGET
     try:
         # 훅을 거치지 않은 편집(셸 등)도 잡는다: git 변경분 중 아직 검수 안 된 문구를 작업으로 올린다
         changed = scan_git_changes(Path(ev.cwd))
@@ -130,29 +136,30 @@ def handle_stop(ev: StopEvent, settings: Settings) -> StopDecision:
             handle_edit(EditEvent(ev.agent, ev.session_id, Path(ev.cwd), changed), settings)
         if not SessionState.path(settings.home, ev.agent, ev.session_id).exists():
             return StopDecision(False)
-        _wait_jobs(ev, settings)
+        _wait_jobs(ev, settings, budget_end)
         with SessionState.locked(settings.home, ev.agent, ev.session_id, str(ev.cwd)) as st:
             retry = [j.id for j in st.jobs.values() if j.status == "failed" and not j.error_retried]
             for jid in retry:
                 st.jobs[jid].error_retried = True
-        for jid in retry:  # 실패한 작업은 한 번 동기 재시도, 그래도 실패면 통과
+        for jid in retry:  # 실패한 작업은 남은 기한 안에서 한 번 동기 재시도, 그래도 실패면 경고하고 통과
+            left = budget_end - time.monotonic()
             jp = worker.job_path(settings.home, jid)
-            if jp.exists():
-                worker.process(jp, settings)
+            if left >= MIN_RETRY and jp.exists():
+                worker.process(jp, settings, timeout=left - 5)
         with SessionState.locked(settings.home, ev.agent, ev.session_id, str(ev.cwd)) as st:
+            unchecked = sum(len(j.items) for j in st.jobs.values() if j.id in retry and j.status != "done")
             for key, p in list(st.pending.items()):
-                try:
-                    count = Path(p.file).read_text(encoding="utf-8").count(p.original)
-                except OSError:
-                    count = 0
-                if count < p.baseline_count:
+                if count_open(Path(p.file), p.original) < p.baseline_count:
                     del st.pending[key]
             remaining = list(st.pending.values())
+            warn = f"[koux] 검수 서버 오류로 문구 {unchecked}건을 검수하지 못했어요. 직접 확인하세요." if unchecked else ""
             if not remaining:
                 st.stop_rounds = 0
-                return StopDecision(False)
+                return StopDecision(False, warn)
             if st.stop_rounds >= MAX_STOP_ROUNDS:
                 msg = f"[koux] 종료 차단 상한({MAX_STOP_ROUNDS}회)에 도달해 통과시킵니다. 남은 문구 {len(remaining)}건은 직접 확인하세요."
+                for p in remaining:  # 다음 git 스캔이 같은 문구를 되살리지 않도록 면제
+                    st.passed.add(text_hash(p.original))
                 st.pending.clear()
                 st.stop_rounds = 0
                 hook_log(settings, f"stop {ev.agent}/{ev.session_id} cap reached")
