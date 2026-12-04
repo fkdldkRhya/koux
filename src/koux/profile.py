@@ -29,6 +29,8 @@ WORD_GROUPS: list[list[str]] = [
     ["회원가입", "가입하기"], ["설정", "환경설정"], ["검색", "찾기"], ["불러오기", "가져오기"], ["보내기", "전송"],
 ]
 MIN_WORD_USES = 5
+# 프로필은 화면 문구의 관례를 본다: 문서 목업·스크립트·도구·시드는 빼야 표본이 UI 쪽에 모인다 (훅 검수 대상에서는 빼지 않는다)
+PROFILE_SKIP_DIRS = {"docs", "doc", "scripts", "tools", "examples", "example", "fixtures", "mocks", "migrations", "seeds", "seed", ".storybook"}
 TERM_MIN_COUNT, TERM_MIN_FILES, TERM_POOL = 5, 3, 60
 _TOKEN = re.compile(r"[가-힣A-Za-z][가-힣A-Za-z0-9-]{1,11}")
 _PARTICLE = re.compile(r"(으로|에서|에게|까지|부터|이나|이랑|을|를|이|가|은|는|에|의|로|와|과|도|만)$")
@@ -71,11 +73,21 @@ def _files(root: Path) -> list[Path]:
         return [p for p in root.rglob("*") if p.is_file()]
 
 
+def _profile_target(p: Path, root: Path, cfg: ProjectConfig) -> bool:
+    if not p.is_file() or not is_target(p, cfg) or is_test_file(p, cfg.root):
+        return False
+    try:
+        parts = p.relative_to(root).parts[:-1]
+    except ValueError:
+        parts = ()
+    return not any(d in PROFILE_SKIP_DIRS for d in parts)
+
+
 def collect_strings(root: Path, cfg: ProjectConfig) -> list[tuple[str, str]]:
-    """(문구, 처음 나온 파일). 대상 파일만, 테스트·생성 코드 제외, 같은 문구는 한 번."""
+    """(문구, 처음 나온 파일). 대상 파일만, 테스트·생성 코드·비UI 폴더 제외, 같은 문구는 한 번."""
     seen: dict[str, str] = {}
     for p in _files(Path(root)):
-        if not p.is_file() or not is_target(p, cfg) or is_test_file(p, cfg.root):
+        if not _profile_target(p, Path(root), cfg):
             continue
         try:
             src = p.read_text(encoding="utf-8")
@@ -90,7 +102,7 @@ def _occurrences(root: Path, cfg: ProjectConfig) -> list[tuple[str, str]]:
     """용어 횟수는 중복을 합치지 않고 센다: (문구, 파일) 전부."""
     out = []
     for p in _files(Path(root)):
-        if p.is_file() and is_target(p, cfg) and not is_test_file(p, cfg.root):
+        if _profile_target(p, Path(root), cfg):
             try:
                 out += [(f.text, str(p)) for f in extract_strings(p, p.read_text(encoding="utf-8"))]
             except (OSError, UnicodeDecodeError):
@@ -132,19 +144,8 @@ async def _pick_terms(engine, settings: Settings, pool: dict[str, tuple[int, int
 
 
 def _sample(strings: list[tuple[str, str]], n: int) -> list[str]:
-    """파일을 돌아가며 골라 한 파일에 몰리지 않게 한다."""
-    by_file: dict[str, list[str]] = defaultdict(list)
-    for t, f in strings:
-        by_file[f].append(t)
-    rnd = random.Random(1)
-    queues = [rnd.sample(v, len(v)) for _, v in sorted(by_file.items())]
-    rnd.shuffle(queues)
-    out: list[str] = []
-    while len(out) < n and any(queues):
-        for q in queues:
-            if q and len(out) < n:
-                out.append(q.pop())
-    return out
+    """문구 수에 비례한 무작위 표본(seed 고정): 문구가 실제로 모여 있는 곳(메시지 파일 등)을 대표한다."""
+    return [t for t, _ in random.Random(1).sample(strings, min(n, len(strings)))]
 
 
 async def build_profile(root: Path, cfg: ProjectConfig, engine, settings: Settings) -> dict:

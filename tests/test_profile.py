@@ -107,3 +107,18 @@ async def test_unreachable_model_raises(tmp_path, settings, glossary):
     r = make_repo(tmp_path, {f"src/P{k}.tsx": jsx(HAEYO[k * 5 : k * 5 + 5]) for k in range(4)})
     with pytest.raises(ProfileError, match="모델에 연결하지 못했어요"):
         await build_profile(r, load_project_config(r), Engine(FakeAdapter(down), glossary, settings), settings)
+
+
+def test_collect_skips_non_ui_dirs(tmp_path):
+    r = make_repo(tmp_path, {"src/A.tsx": jsx(["저장했어요"]), "docs/design/m.js": 'const a = "목업 문구";\n',
+                             "scripts/seed.ts": 'const a = "시드 문구";\n', "tools/migrator/c.ts": 'const a = "이관 문구";\n'})
+    assert [t for t, _ in collect_strings(r, load_project_config(r))] == ["저장했어요"]
+
+
+def test_sample_follows_where_copy_lives():
+    """문구가 많은 메시지 파일이 작은 파일 여러 개에 밀리지 않는다 (실제 저장소: 메시지 2,321개 중 표본 1개)."""
+    from koux.profile import _sample
+
+    strings = [(f"메시지 {i}", "messages.ts") for i in range(60)] + [(f"서버 {i}", f"api/{i}.ts") for i in range(20)]
+    picked = _sample(strings, 40)
+    assert sum(t.startswith("메시지") for t in picked) >= 25
