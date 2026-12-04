@@ -3,10 +3,13 @@
 import re
 from collections import Counter
 
+# 문자열·태그·중첩 괄호가 없는 단순 식. JSX 텍스트 속 {식}과 i18n {변수}를 함께 덮는다
+JSX_EXPR = r"\{(?!/\*)[\w.$?!\[\]()+\-*/%,: ]+\}"
+
 _PATTERNS = [
     r"\{\{\s*[^{}]+?\s*\}\}",  # {{count}}
     r"\$\{[^}]+\}",  # ${user.name}
-    r"\{[\w.]+\}",  # {name}
+    JSX_EXPR,  # {name}, {user?.name}, {items[0].title}, {count - 1}
     r"%\(\w+\)[sdif]",  # %(name)s
     r"%\d+\$[sdif@]",  # %1$s
     r"%[sdif@]",  # %s

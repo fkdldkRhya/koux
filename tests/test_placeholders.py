@@ -32,3 +32,10 @@ def test_printf_variants():
 
 def test_no_placeholders():
     assert protect("저장") == ("저장", [])
+
+
+def test_protects_optional_chaining_and_index_expressions():
+    from koux.placeholders import protect
+
+    assert protect("{user?.name}님 안녕하세요")[1] == ["{user?.name}"]
+    assert protect("{items[0].title} 외 {count - 1}건")[1] == ["{items[0].title}", "{count - 1}"]

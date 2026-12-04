@@ -7,13 +7,20 @@ from fnmatch import fnmatch
 from pathlib import Path
 from typing import Literal
 
+from koux.placeholders import JSX_EXPR
 from koux.projectcfg import ProjectConfig
 
 HANGUL = re.compile(r"[가-힣]")
 CODE_SUFFIXES = {".tsx", ".jsx", ".ts", ".js", ".mjs", ".cjs", ".vue", ".svelte"}
 SKIP_DIRS = {"node_modules", "dist", "build", ".next", ".nuxt", ".git", "out", "coverage", ".svelte-kit"}
 _KO_LOCALE = re.compile(r"^ko([-_][A-Za-z]{2})?$")
-_JSX_STOP = set("\"'`;=()")
+_TAG_HEAD = re.compile(r"<(?:/?[A-Za-z][\w.:-]*(?:\s.*)?/?)?>$", re.S)
+_CMP_BEFORE = re.compile(r"(?:[=!]==?|\bcase)\s*$")
+_CMP_AFTER = re.compile(r"\s*[=!]==?")
+_UNION_BEFORE = re.compile(r"(?<!\|)\|\s*$")  # 타입 유니온 "a" | "b" (|| 는 제외)
+_UNION_AFTER = re.compile(r"\s*\|(?!\|)")
+_EXPR_RE = re.compile(JSX_EXPR)
+_QUOTED = re.compile(r"\"[^\"\n]*\"|'[^'\n]*'|`[^`]*`")
 Kind = Literal["jsx_text", "string", "template", "json_value"]
 
 
@@ -79,6 +86,77 @@ def is_test_file(path: Path, root: Path | None = None) -> bool:
 # ── 스캐너 ─────────────────────────────────────────────────────────
 
 
+def _open_tag_reaches(src: str, k: int, i: int) -> bool:
+    """k의 '<'로 시작한 태그가 i의 '>'까지 이어지는지: 중괄호 밖에서 먼저 닫히지 않아야 한다."""
+    depth, j = 0, k + 1
+    while j < i:
+        c = src[j]
+        if c in "\"'`":
+            end = src.find(c, j + 1)
+            if end < 0 or end >= i:
+                return False
+            j = end + 1
+            continue
+        if c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth < 0:
+                return False
+        elif c == ">" and depth == 0 and src[j - 1] != "=":
+            return False
+        j += 1
+    return depth == 0
+
+
+def _closes_tag(src: str, i: int) -> bool:
+    """i의 '>'가 JSX/HTML 태그를 닫는지. 화살표(=>), 비교(a > b), 제네릭(useState<T>)은 아니다."""
+    if i and src[i - 1] in "=-":
+        return False
+    k = src.rfind("<", 0, i)
+    for _ in range(8):  # 속성 안의 '<'(a < b)는 건너뛰고 더 앞의 태그 시작을 찾는다
+        if k < 0 or i - k > 2000:
+            return False
+        if not (k and (src[k - 1].isalnum() or src[k - 1] in "_$")) and _TAG_HEAD.fullmatch(src, k, i + 1) and _open_tag_reaches(src, k, i):
+            return True
+        k = src.rfind("<", 0, k)
+    return False
+
+
+def _jsx_segment(src: str, start: int) -> int:
+    """JSX 텍스트의 끝 위치. 단순 {식}은 문구의 일부로 포함하고, 복잡한 식이나 태그에서 멈춘다."""
+    j, n = start, len(src)
+    while j < n:
+        c = src[j]
+        if c == "{":
+            m = _EXPR_RE.match(src, j)
+            if not m:
+                break
+            j = m.end()
+            continue
+        if c in "<}":
+            break
+        j += 1
+    return j
+
+
+def _is_comparison(src: str, off: int, raw: str) -> bool:
+    """UI 문구가 아닌 값 리터럴: 비교·분기(status === "완료", case "환불":)와 타입 유니온("입력" | "확인")."""
+    before, after = max(off - 1, 0), off + len(raw) + 1
+    return bool(
+        _CMP_BEFORE.search(src, 0, before) or _CMP_AFTER.match(src, after)
+        or _UNION_BEFORE.search(src, 0, before) or _UNION_AFTER.match(src, after)
+    )
+
+
+def _text_follows(src: str, i: int) -> bool:
+    """'}' 뒤가 JSX 텍스트인지: 따옴표 밖에 한글이 있으면 코드가 아니라 화면 문구다."""
+    seg = src[i + 1 : _jsx_segment(src, i + 1)]
+    if ">" in seg:  # {del}>문구 처럼 아직 태그 속성 안
+        return False
+    return bool(HANGUL.search(_QUOTED.sub("", seg)))
+
+
 def _scan_code(src: str) -> list[tuple[str, int, Kind]]:
     """(텍스트, 시작 오프셋, 종류). 주석은 건너뛰고 문자열·템플릿·JSX/HTML 텍스트를 모은다."""
     out: list[tuple[str, int, Kind]] = []
@@ -123,12 +201,10 @@ def _scan_code(src: str) -> list[tuple[str, int, Kind]]:
             out.append((src[i + 1 : j], i + 1, "template"))
             i = j + 1
             continue
-        if c == ">":
-            j = i + 1
-            while j < n and src[j] not in "<{}":
-                j += 1
+        if (c == ">" and _closes_tag(src, i)) or (c == "}" and _text_follows(src, i)):
+            j = _jsx_segment(src, i + 1)
             seg = src[i + 1 : j]
-            if HANGUL.search(seg) and not (_JSX_STOP & set(seg)) and "//" not in seg:
+            if HANGUL.search(seg) and "//" not in seg:
                 lead = len(seg) - len(seg.lstrip())
                 out.append((" ".join(seg.split()), i + 1 + lead, "jsx_text"))
                 i = j
@@ -203,6 +279,8 @@ def extract_strings(path: Path, full_text: str, changed_text: str | None = None)
     out: list[Found] = []
     for text, off, kind in _extract(path, src):
         if not (lo <= off < hi) or not HANGUL.search(text):
+            continue
+        if kind in ("string", "template") and _is_comparison(src, off, text):
             continue
         line = _line_of(src, off)
         if _skip(lines, line, text):

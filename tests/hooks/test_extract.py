@@ -78,3 +78,57 @@ def test_project_include_exclude(tmp_path):
     cfg = ProjectConfig(root=tmp_path, include=["**/*.mdx"], exclude=["legacy/**"])
     assert is_target(tmp_path / "docs/a.mdx", cfg)
     assert not is_target(tmp_path / "legacy/A.tsx", cfg)
+
+
+def texts(src, name="A.tsx"):
+    return [f.text for f in extract_strings(Path(name), src)]
+
+
+# JSX 텍스트에 괄호·따옴표·등호·세미콜론이 있어도 한 덩어리로 잡는다
+def test_jsx_text_with_punctuation():
+    assert texts("<p>비밀번호 (8자 이상)</p>") == ["비밀번호 (8자 이상)"]
+    assert texts("<p>Kim's 프로필</p>") == ["Kim's 프로필"]
+    assert texts("<p>'확인'을 눌러 주세요</p>") == ["'확인'을 눌러 주세요"]
+    assert texts("<span>가격 = 1,000원; 부가세 별도</span>") == ["가격 = 1,000원; 부가세 별도"]
+    assert texts('<Button onClick={() => go()}>저장 (임시)</Button>') == ["저장 (임시)"]
+    assert texts("return (\n  <>\n    도움말 (선택)\n  </>\n)") == ["도움말 (선택)"]
+
+
+# 태그가 아닌 > 뒤의 코드를 JSX 텍스트로 착각하지 않는다
+def test_non_tag_gt_is_not_jsx_text():
+    assert texts('const f = (a) => a > 0 ? "많음" : "적음"\n<p>끝</p>') == ["많음", "적음", "끝"]
+    assert texts('const s = useState<string>("기본값");') == ["기본값"]
+
+
+# 비교·분기용 문자열은 UI 문구가 아니다
+def test_comparison_literals_skipped():
+    src = '''if (status === "결제대기") go()
+if ("완료" !== s) stop()
+const ok = kind == '취소'
+switch (s) {
+  case "환불":
+    break
+}
+<p>{status === "완료" ? "결제가 끝났어요" : "결제 중이에요"}</p>'''
+    assert texts(src) == ["결제가 끝났어요", "결제 중이에요"]
+
+
+def test_gt_inside_attribute_braces_is_not_tag_end():
+    assert texts('<Badge title={n > 0 ? "많음" : "없음"}>알림 (새 글)</Badge>') == ["많음", "없음", "알림 (새 글)"]
+
+
+def test_jsx_text_keeps_simple_expressions():
+    assert texts("<p>총 {items.length}개 상품을 결제합니다.</p>") == ["총 {items.length}개 상품을 결제합니다."]
+    assert texts("<p>{user?.name}님, 안녕하세요</p>") == ["{user?.name}님, 안녕하세요"]
+    # 복잡한 식(문자열·JSX 포함)은 끊고 안쪽을 따로 본다
+    assert texts('<p>상태: {ok ? "정상" : "오류"}</p>') == ["상태:", "정상", "오류"]
+    assert texts("<p>안내 {/* koux 메모 */} 문구</p>") == ["안내", "문구"]
+
+
+def test_tag_with_lt_inside_attribute():
+    assert texts("<Button disabled={items.length < 1}>다음 단계로 진행합니다</Button>") == ["다음 단계로 진행합니다"]
+
+
+def test_type_union_literals_skipped():
+    src = 'type Step = "입력" | "확인"\nconst [s] = useState<"입력" | "완료">("입력")\nconst t = a || "기본 문구"'
+    assert texts(src) == ["입력", "기본 문구"]
