@@ -85,7 +85,8 @@ glossary:                 # 기본 glossary에 키 단위로 병합
 | `KOUX_LOG_LEVEL` | `info` | `quiet` · `info` · `debug` · `trace` |
 | `KOUX_LOG_FILE` | (없음) | 요청 단위 JSONL 기록 |
 | `KOUX_SERVER_URL` / `KOUX_CLIENT_KEY` | (없음) | 훅이 쓸 팀 서버와 키 |
-| `KOUX_HOOK_TIMEOUT` / `KOUX_STOP_WAIT` | `60` / `60` | 백그라운드 검수 타임아웃, 종료 게이트 대기(초) |
+| `KOUX_HOOK_TIMEOUT` / `KOUX_STOP_WAIT` | `150` / `80` | 백그라운드 검수 작업 전체 기한, 종료 게이트 대기(초) |
+| `KOUX_BATCH_SIZE` / `KOUX_REQUEST_TIMEOUT` | `5` / `60` | 한 번에 보낼 문구 수, LLM 호출 1번의 타임아웃(초) |
 
 환경변수는 `~/.koux/.env`에 적어 둘 수도 있습니다. 보안상 작업 중인 저장소의 `.env`는 읽지 않습니다. 훅 진단 로그는 `~/.koux/logs/hook.log`에 남습니다.
 

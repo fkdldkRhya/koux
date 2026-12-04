@@ -22,14 +22,14 @@ class Settings(BaseSettings):
     base_url: str = "http://localhost:11434/v1"
     model: str = "gemma3:12b"
     api_base_key: str | None = None
-    temperature: float = 0.2
+    temperature: float = 0.0  # 같은 문구는 같은 판정: 종료 게이트 재검수 때 판정이 뒤집히지 않게
     seed: int | None = None  # 재현 측정용. 지원하는 서버(Ollama 등)에만 전달
     max_tokens: int = 2048
-    request_timeout: float = 120.0
+    request_timeout: float = 60.0  # LLM 호출 1번. 배치(5개 × 약 4초)의 두 배 이상 여유
 
     # 파이프라인
     default_tone: Tone = Tone.FRIENDLY
-    batch_size: int = 20
+    batch_size: int = 5  # 출력 디코딩이 지연을 좌우: 작게 나눠 배치마다 결과를 저장
     max_repair: int = 2
     max_concurrency: int = 2
     glossary_path: Path | None = None
@@ -49,8 +49,8 @@ class Settings(BaseSettings):
     # 훅
     server_url: str | None = None
     client_key: str | None = None
-    hook_timeout: float = 60
-    stop_wait: float = 60
+    hook_timeout: float = 150  # 백그라운드 검수 작업 전체 기한(초). 종료 게이트(80초)보다 길게
+    stop_wait: float = 80  # 종료 시 작업을 기다리는 최대 시간. 실제로는 종료 게이트 기한 안에서 끊긴다
     home: Path = Path.home() / ".koux"
 
     @field_validator("api_keys", mode="before")
