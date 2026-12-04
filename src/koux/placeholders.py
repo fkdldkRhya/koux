@@ -7,6 +7,8 @@ from collections import Counter
 JSX_EXPR = r"\{(?!/\*)[\w.$?!\[\]()+\-*/%,: ]+\}"
 
 _PATTERNS = [
+    r"<([A-Za-z][\w-]*)(?:\s[^<>]*)?>[^<>]{1,20}</\1>",  # <b>3개</b>: 짧은 강조는 안쪽까지 통째로
+    r"<(\d+)>[^<>]{1,20}</\2>",  # i18next <1>약관</1>
     r"\{\{\s*[^{}]+?\s*\}\}",  # {{count}}
     r"\$\{[^}]+\}",  # ${user.name}
     JSX_EXPR,  # {name}, {user?.name}, {items[0].title}, {count - 1}

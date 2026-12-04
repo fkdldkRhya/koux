@@ -21,7 +21,7 @@ def test_missing_placeholder_detected():
 
 def test_template_literal_and_i18next_tags():
     m, t = protect("${user.name}님 <1>확인</1>")
-    assert m.count("⟦") == 3
+    assert m.count("⟦") == 2  # 짧은 짝 태그는 안쪽까지 하나
     assert restore(m, t) == "${user.name}님 <1>확인</1>"
 
 
@@ -49,3 +49,12 @@ def test_adjacent_tokens_become_one_placeholder():  # ⟦0⟧⟦1⟧⟦2⟧처�
 
 def test_tokens_separated_by_text_stay_apart():
     assert protect("{a} 그리고 {b}")[1] == ["{a}", "{b}"]
+
+
+def test_short_paired_tag_masks_its_content():  # 안쪽 글자를 따로 두면 모델이 태그를 깨뜨린다
+    assert protect("파일 <b>3개</b>를 올렸어요") == ("파일 ⟦0⟧를 올렸어요", ["<b>3개</b>"])
+    assert protect("<1>약관</1>에 동의해요") == ("⟦0⟧에 동의해요", ["<1>약관</1>"])
+
+
+def test_long_or_nested_tag_content_stays_editable():
+    assert protect("<p>이 문장은 서른 글자를 훌쩍 넘겨서 모델이 다듬을 수 있어야 하는 긴 본문입니다</p>")[1] == ["<p>", "</p>"]
