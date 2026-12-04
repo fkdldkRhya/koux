@@ -20,6 +20,8 @@ _PATTERNS = [
 ]
 _ONE = "|".join(f"(?:{p})" for p in _PATTERNS)
 _TOKEN_RE = re.compile(f"(?:{_ONE})+")  # 맞붙은 토큰(<b>{name}</b>)은 자리표시자 하나로
+_BASIC_RE = re.compile("(?:" + "|".join(f"(?:{p})" for p in _PATTERNS[2:]) + ")+")  # 짝 태그 통째 마스킹 없이
+_HANGUL = re.compile(r"[가-힣]")
 _MARK_RE = re.compile(r"⟦(\d+)⟧")
 
 
@@ -30,7 +32,11 @@ def protect(text: str) -> tuple[str, list[str]]:
         tokens.append(m.group(0))
         return f"⟦{len(tokens) - 1}⟧"
 
-    return _TOKEN_RE.sub(sub, text), tokens
+    masked = _TOKEN_RE.sub(sub, text)
+    if _HANGUL.search(text) and not _HANGUL.search(_MARK_RE.sub("", masked)):  # 문구 전체를 숨기면 검수할 게 없다
+        tokens.clear()
+        masked = _BASIC_RE.sub(sub, text)
+    return masked, tokens
 
 
 def restore(masked: str, tokens: list[str]) -> str:

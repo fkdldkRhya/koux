@@ -58,3 +58,8 @@ def test_short_paired_tag_masks_its_content():  # 안쪽 글자를 따로 두면
 
 def test_long_or_nested_tag_content_stays_editable():
     assert protect("<p>이 문장은 서른 글자를 훌쩍 넘겨서 모델이 다듬을 수 있어야 하는 긴 본문입니다</p>")[1] == ["<p>", "</p>"]
+
+
+def test_paired_tag_never_hides_the_whole_copy():  # 문구 전체가 태그 안이면 안쪽 글자를 모델에게 보여 준다
+    masked, tokens = protect("<b>당신의 계정이 삭제되었습니다</b>")
+    assert masked == "⟦0⟧당신의 계정이 삭제되었습니다⟦1⟧" and tokens == ["<b>", "</b>"]
