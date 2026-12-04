@@ -184,7 +184,10 @@ class Engine:
                 return
         with trace.step("fallback", ids=[w.item.id for w in pending]):
             for w in pending:
-                w.fallback(w.error or "unknown")
+                if (w.error or "").startswith("term_dropped"):  # 용어를 지킬 수정안이 없으면 원문 유지: 검수한 결과다(미검수 아님)
+                    w.finish(w.masked, False, "", None)
+                else:
+                    w.fallback(w.error or "unknown")
 
     @staticmethod
     def _validate(w: "_Work", by_id: dict | None, terms: list[str] = ()) -> str | None:

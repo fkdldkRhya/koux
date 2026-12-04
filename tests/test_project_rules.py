@@ -26,9 +26,11 @@ async def run_one(settings, glossary, responses, text, overrides=LASER):
 
 async def test_dropped_term_is_repaired_then_kept(settings, glossary):
     settings.max_repair = 1
-    out, calls = await run_one(settings, glossary, [reply("절삭을 시작할게요"), reply("절삭을 시작할게요")], "레이저 커팅을 시작합니다")
-    assert not out.changed and out.fallback_reason.startswith("term_dropped")
-    assert "용어 '레이저 커팅'" in calls[1][-1]["content"]
+    eng = Engine(FakeAdapter([reply("절삭을 시작할게요"), reply("절삭을 시작할게요")]), glossary, settings)
+    r = await eng.audit([CopyItem(id="1", text="레이저 커팅을 시작합니다")], Tone.FRIENDLY, overrides=LASER)
+    # 원문 유지는 검수한 결과다: 미검수(failed)로 보면 훅이 재시도하고 "검수하지 못했어요" 경고를 낸다
+    assert r.issues == [] and r.failed_ids == []
+    assert "용어 '레이저 커팅'" in eng.adapter.calls[1][-1]["content"]
 
 
 async def test_term_kept_with_spacing_or_particle_passes(settings, glossary):
@@ -93,3 +95,9 @@ def test_hook_job_carries_project_rules(tmp_path, settings, monkeypatch):
     core.handle_edit(EditEvent("claude", "s1", r, [EditedFile(r / "A.tsx", None)]), settings)
     (job,) = (worker.load_job(p) for p in (settings.home / "jobs").glob("*.json"))
     assert job["overrides"]["project"]["terms"] == ["레이저 커팅"]
+
+
+def test_word_guidance_particle():
+    cfg = ProjectConfig(root=Path("."), auto={**auto(), "words": {"수정": 0.8, "업로드": 0.8}})
+    g = project_overrides(cfg)["project"]["guidance"]
+    assert any("'수정'이라는" in x for x in g) and any("'업로드'라는" in x for x in g)

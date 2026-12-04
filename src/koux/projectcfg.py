@@ -32,6 +32,12 @@ class ProjectConfig(BaseModel):
     auto: dict | None = None  # koux init이 쓰는 블록. 위쪽 값이 항상 이긴다
 
 
+def _ira(word: str) -> str:
+    """받침이 있으면 '이라', 없으면 '라' ('수정'이라는, '업로드'라는)."""
+    c = word[-1:]
+    return "이라" if "가" <= c <= "힣" and (ord(c) - 0xAC00) % 28 else "라"
+
+
 def _auto_axis(cfg: ProjectConfig, name: str) -> dict | None:
     a = cfg.auto or {}
     if a.get("insufficient") or (a.get("strings") or 0) < MIN_STRINGS:
@@ -75,7 +81,7 @@ def project_overrides(cfg: ProjectConfig) -> dict | None:
     if (a.get("strings") or 0) >= MIN_STRINGS and not a.get("insufficient"):
         for word, f in (a.get("words") or {}).items():
             if isinstance(f, (int, float)) and f >= FOLLOW_WEAK:
-                guidance.append(f"이 프로젝트는 '{word}'라는 단어를 쓴다. 같은 뜻의 다른 단어로 바꾸지 않는다.")
+                guidance.append(f"이 프로젝트는 '{word}'{_ira(word)}는 단어를 쓴다. 같은 뜻의 다른 단어로 바꾸지 않는다.")
     project = {k: v for k, v in {"terms": terms[:MAX_TERMS], "avoid": dict(list(cfg.avoid.items())[:MAX_TERMS]),
                                   "guidance": guidance[:8], "samples": samples}.items() if v}
     out = dict(cfg.glossary)
