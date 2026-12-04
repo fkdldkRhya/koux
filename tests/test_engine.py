@@ -148,3 +148,16 @@ async def test_compact_unchanged_rows_accepted(engine_with):
     eng = engine_with([raw])
     r = await eng.audit([CopyItem(id="1", text="이메일"), CopyItem(id="2", text="이 줄을 뺍니다")], Tone.FRIENDLY)
     assert (r.issue_count, r.issues[0].id, r.failed_ids) == (1, "2", [])
+
+
+async def test_changed_derived_from_polished_when_omitted(engine_with):
+    raw = json.dumps({"items": [{"id": "1", "polished": "이메일", "reason": ""}, {"id": "2", "polished": "줄 삭제", "reason": "명사형"}]}, ensure_ascii=False)
+    eng = engine_with([raw])
+    r = await eng.audit([CopyItem(id="1", text="이메일"), CopyItem(id="2", text="이 줄을 뺍니다")], Tone.FRIENDLY)
+    assert (r.issue_count, r.issues[0].id, r.issues[0].suggested, r.failed_ids) == (1, "2", "줄 삭제", [])
+
+
+async def test_row_without_polished_or_changed_is_repaired(engine_with):
+    eng = engine_with([json.dumps({"items": [{"id": "1"}]}), json.dumps({"items": [{"id": "1", "polished": "저장", "reason": ""}]})])
+    r = await eng.audit([CopyItem(id="1", text="저장")], Tone.FRIENDLY)
+    assert r.failed_ids == [] and r.issue_count == 0 and len(eng.adapter.calls) == 2
