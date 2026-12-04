@@ -128,7 +128,9 @@ class Engine:
                 rule = rules.get(w.item.id)
                 w.outcome.verify_rule = rule
                 small = SequenceMatcher(None, w.item.text, w.outcome.polished).ratio() >= self.settings.verify_min_similarity
-                if rule == "0" and small:
+                avoid = glossary.project.avoid if glossary.project else {}
+                fixes_avoid = any(bad in w.item.text and bad not in w.outcome.polished for bad in avoid)  # 금지어 교체는 고칠 이유
+                if rule == "0" and small and not fixes_avoid:
                     proposed, component = w.outcome.polished, w.outcome.component_type
                     w.finish(w.masked, False, "", component)
                     w.outcome.verify_rule, w.outcome.proposed = rule, proposed

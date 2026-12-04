@@ -101,3 +101,12 @@ def test_word_guidance_particle():
     cfg = ProjectConfig(root=Path("."), auto={**auto(), "words": {"수정": 0.8, "업로드": 0.8}})
     g = project_overrides(cfg)["project"]["guidance"]
     assert any("'수정'이라는" in x for x in g) and any("'업로드'라는" in x for x in g)
+
+
+async def test_verify_keeps_edit_that_replaces_avoided_word(settings, glossary):
+    """검증 패스는 금지어 목록을 모른다: 금지어를 대체어로 바꾼 수정은 '원문에 문제 없음(0)'이어도 되돌리지 않는다 (실제 모델에서 확인한 실패)."""
+    settings.verify, settings.verify_min_similarity = True, 0.0
+    eng = Engine(FakeAdapter([reply("레이저 커팅 경로를 확인합니다"), json.dumps({"rules": {"1": 0}})]), glossary, settings)
+    outs, _ = await eng.run([CopyItem(id="1", text="절삭 경로를 확인합니다")], Tone.B2B,
+                            overrides={"project": {"avoid": {"절삭": "레이저 커팅"}}})
+    assert outs[0].changed and outs[0].polished == "레이저 커팅 경로를 확인합니다"
