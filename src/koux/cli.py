@@ -190,6 +190,46 @@ def hook(
 
 
 @app.command()
+def install(
+    agents: list[str] = typer.Argument(None, help="claude codex cursor gemini antigravity (생략하면 감지된 전부)"),
+    user: bool = typer.Option(False, "--user", help="프로젝트 대신 사용자 전역 설정에 설치"),
+    server: str | None = typer.Option(None, "--server", help="팀 서버 URL (예: http://192.168.0.12:8000). 생략하면 로컬 stdio"),
+    project: Path = typer.Option(Path("."), "--project", help="설치할 프로젝트 경로"),
+) -> None:
+    """설치된 코딩 에이전트에 koux MCP·훅·규칙을 등록한다 (기존 설정은 병합, .koux.bak 백업)."""
+    from koux.install import ALL_AGENTS, VERIFIED, detect_agents, install_agent
+
+    con = make_console()
+    detected = {a.name: a for a in detect_agents()}
+    targets = agents or [n for n in ALL_AGENTS if detected[n].found]
+    unknown = [a for a in targets if a not in ALL_AGENTS]
+    if unknown:
+        raise typer.BadParameter(f"알 수 없는 에이전트: {', '.join(unknown)}")
+    if not targets:
+        con.print("[yellow]감지된 에이전트가 없어요. 예: koux install claude[/]")
+        raise typer.Exit(1)
+    tbl = Table(box=box.ROUNDED, border_style="#8B5CF6", title="koux install", title_justify="left")
+    for col in ("에이전트", "감지", "변경한 파일", "다음 할 일"):
+        tbl.add_column(col)
+    for name in targets:
+        try:
+            changed = install_agent(name, project.resolve(), "user" if user else "project", server)
+            todo = []
+            if name == "codex":
+                todo.append("codex에서 /hooks 로 koux 훅 신뢰 승인")
+            if name not in VERIFIED:
+                todo.append("[yellow]미검증 (문서 기준)[/]")
+            if server:
+                todo.append("KOUX_CLIENT_KEY 환경변수 설정")
+            tbl.add_row(name, detected[name].how, "\n".join(changed), "\n".join(todo) or "[green]완료[/]")
+        except Exception as e:
+            tbl.add_row(name, detected[name].how, f"[red]실패: {escape(str(e))}[/]", "")
+    con.print(tbl)
+    if not server:
+        con.print("[dim]훅은 이 컴퓨터의 Ollama로 직접 검수합니다. 팀 서버를 쓰려면 KOUX_SERVER_URL·KOUX_CLIENT_KEY를 설정하세요.[/]")
+
+
+@app.command()
 def version() -> None:
     """버전 출력."""
     typer.echo(__version__)

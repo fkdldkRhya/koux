@@ -1,0 +1,85 @@
+# koux — 한국어 UX 라이팅 하네스
+
+코딩 에이전트(Claude Code, Codex, Cursor, Gemini CLI, Antigravity)가 만든 화면의 **한국어 UI 카피를 자연스럽게 다듬도록 강제**하는 도구입니다.
+
+- **엔진:** 로컬 sLM(기본 Ollama `gemma3:12b`)을 감싸고 윤문 전 과정을 통제합니다. 순서는 입력 정리 → 프롬프트 조립 → 호출 → 파싱 → 검증 → 자가 수정 → 폴백 → 기록입니다.
+- **MCP 서버:** `polish_ui_copy`, `audit_ui_copies`, `get_ux_guidelines` 세 가지 툴을 제공합니다. stdio(개인)와 streamable-http(팀 공유) 모드를 지원합니다.
+- **강제 장치(훅):** 파일을 고치면 검수를 백그라운드에서 돌립니다. 결과는 다음 편집 때 에이전트에게 전달하고, 고치지 않은 문구가 남아 있으면 작업 종료를 막습니다. 셸로 고친 파일도 종료할 때 git 변경분을 훑어서 잡아냅니다.
+
+## 설치
+
+```bash
+uv tool install .            # koux 명령 설치
+ollama serve &               # 모델 서버
+ollama pull gemma3:12b       # 기본 모델 (속도를 우선하면 gemma3:4b + KOUX_MODEL)
+koux check "이 줄을 뺍니다" --type button
+```
+
+## 에이전트에 붙이기
+
+```bash
+cd my-frontend
+koux install                 # 설치된 에이전트를 감지해서 전부 설정
+koux install claude codex    # 특정 에이전트만
+koux install --server http://192.168.0.12:8000   # 팀 서버 사용
+```
+
+Claude Code는 플러그인으로도 설치할 수 있습니다: `claude --plugin-dir plugin/claude`
+
+| 에이전트 | 편집 직후 | 종료 게이트 | 상태 |
+|---|---|---|---|
+| Claude Code | `PostToolUse` → additionalContext | `Stop` → decision:block | **검증됨** (실제 페이로드) |
+| Codex CLI | `PostToolUse` → decision:block | `Stop` → decision:block | 검증 중 (`/hooks`에서 신뢰 승인 필요) |
+| Cursor | `afterFileEdit` + `postToolUse` → additional_context | `stop` → followup_message | 미검증 (문서 기준) |
+| Gemini CLI | `AfterTool` → additionalContext | `AfterAgent` → decision:deny | 미검증 (문서 기준) |
+| Antigravity | `PostToolUse` (검수 시작만) | `Stop` → decision:continue | 미검증 (문서 기준) |
+
+모든 에이전트는 종료 시 **git 변경분 스캔**으로 훅을 거치지 않은 편집까지 잡습니다. koux 서버가 꺼져 있거나 오류가 나도 에이전트 작업은 막지 않고 통과시킵니다(fail-open).
+
+## 팀 서버 (맥 미니)
+
+```bash
+KOUX_API_KEYS=키1,키2 KOUX_HOST=0.0.0.0 koux serve
+```
+
+IDE에서는 MCP URL `http://<맥미니-IP>:8000/mcp`에 `Authorization: Bearer <키>` 헤더를 붙여 연결합니다. 훅이 팀 서버를 쓰게 하려면 `KOUX_SERVER_URL`과 `KOUX_CLIENT_KEY`를 설정하세요.
+
+## 프로젝트별 설정 `.koux.yaml`
+
+```yaml
+tone: b2b                 # friendly(해요체) | b2b(단정체) | formal(합쇼체)
+exclude: ["legacy/**"]
+include: ["**/*.mdx"]
+glossary:                 # 기본 glossary에 키 단위로 병합
+  examples:
+    - {bad: "워크스페이스를 전환합니다", good: "워크스페이스 바꾸기", reason: "팀 용어", component: button}
+```
+
+의도한 문구라면 해당 줄이나 바로 윗줄에 `koux-ignore` 주석을 달면 검사에서 빠집니다.
+
+## 환경변수
+
+| 키 | 기본값 | 설명 |
+|---|---|---|
+| `KOUX_MODEL` | `gemma3:12b` | 모델 태그 |
+| `KOUX_BASE_URL` | `http://localhost:11434/v1` | OpenAI 호환 서버 |
+| `KOUX_DEFAULT_TONE` | `friendly` | 기본 톤 |
+| `KOUX_API_KEYS` | (없음) | 쉼표로 구분한 클라이언트 키. 비어 있으면 인증이 꺼집니다 |
+| `KOUX_RATE_LIMIT_PER_MIN` | `120` | 키별 분당 요청 수 |
+| `KOUX_LOG_LEVEL` | `info` | `quiet` · `info` · `debug` · `trace` |
+| `KOUX_LOG_FILE` | (없음) | 요청 단위 JSONL 기록 |
+| `KOUX_SERVER_URL` / `KOUX_CLIENT_KEY` | (없음) | 훅이 쓸 팀 서버와 키 |
+| `KOUX_HOOK_TIMEOUT` / `KOUX_STOP_WAIT` | `60` / `60` | 백그라운드 검수 타임아웃, 종료 게이트 대기(초) |
+
+훅 진단 로그는 `~/.koux/logs/hook.log`에 남습니다.
+
+## 품질 평가
+
+```bash
+koux eval eval/evalset.jsonl
+```
+
+맥 24GB, `gemma3:12b` 기준 첫 측정 결과는 다음과 같습니다(2026-12-04, 42건).
+
+- 변수 누락 0건, JSON 실패 0%, 과교정 0%, 정답 일치 29/29
+- 지연 p50 6.4초 / p95 9.0초

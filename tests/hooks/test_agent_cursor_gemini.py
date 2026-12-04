@@ -68,3 +68,18 @@ def test_cursor_post_tool_delivers(monkeypatch, settings):
     assert "나" in json.loads(out)["additional_context"] and code == 0
     out, _ = CursorAdapter().deliver({"conversation_id": "c1", "workspace_roots": ["/repo"]}, settings)
     assert json.loads(out) == {}
+
+
+def test_antigravity_adapter():
+    from koux.hooks.agents.antigravity import AntigravityAdapter
+
+    a = AntigravityAdapter()
+    ev = a.parse_edit({"conversationId": "c9", "workspacePaths": ["/repo"], "hookEventName": "PostToolUse",
+                       "toolCall": {"name": "write_file", "args": {"file_path": "/repo/A.tsx", "content": "<b>저장</b>"}}})
+    assert ev.session_id == "c9" and ev.files[0].changed_text == "<b>저장</b>"
+    assert a.parse_edit({"toolCall": {"name": "run_command", "args": {}}}) is None
+    st = a.parse_stop({"conversationId": "c9", "workspacePaths": ["/repo"], "continuationActive": True})
+    assert st.already_continued and str(st.cwd) == "/repo"
+    assert json.loads(a.stop_output(StopDecision(True, "고쳐"))[0]) == {"decision": "continue", "reason": "고쳐"}
+    assert json.loads(a.stop_output(StopDecision(False))[0]) == {}
+    assert "antigravity" in AGENTS
