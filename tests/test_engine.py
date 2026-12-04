@@ -207,3 +207,17 @@ async def test_verify_reverts_only_small_edits(engine_with, settings):  # 큰 �
     outs, _ = await eng.run(ITEMS, Tone.FRIENDLY)
     assert [o.changed for o in outs] == [True, False]
     assert outs[0].verify_rule == "0" and outs[1].proposed == "이메일 주소"
+
+
+async def test_audit_can_skip_verify_per_call(engine_with, settings):  # 훅: 검수 먼저, 검증은 남는 시간에
+    settings.verify = True
+    eng = engine_with([two_edits()])
+    r = await eng.audit(ITEMS, Tone.FRIENDLY, verify=False)
+    assert [i.id for i in r.issues] == ["1", "2"] and len(eng.adapter.calls) == 1
+
+
+async def test_verify_edits_returns_reverted_ids(engine_with, settings):
+    settings.verify_min_similarity = 0.0
+    eng = engine_with([json.dumps({"rules": {"1": 2, "2": 0}})])
+    edits = [(ITEMS[0], "줄 삭제", "명사형"), (ITEMS[1], "이메일 주소", "구체화")]
+    assert await eng.verify_edits(edits, Tone.FRIENDLY) == ["2"]

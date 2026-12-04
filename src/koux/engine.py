@@ -63,7 +63,8 @@ class Engine:
         self._sem = asyncio.Semaphore(settings.max_concurrency)
 
     async def run(
-        self, items: list[CopyItem], tone: Tone, *, overrides: dict | None = None, client: str = "local", tool: str = "audit"
+        self, items: list[CopyItem], tone: Tone, *, overrides: dict | None = None, client: str = "local", tool: str = "audit",
+        verify: bool | None = None,
     ) -> tuple[list[ItemOutcome], Trace]:
         trace = Trace(client=client, tool=tool)
         glossary = merge_glossary(self.glossary, overrides or {})
@@ -78,17 +79,31 @@ class Engine:
             d.update(total=len(works), to_model=len(todo))
         bs = max(1, self.settings.batch_size)
         batches = [todo[i : i + bs] for i in range(0, len(todo), bs)]
-        await asyncio.gather(*(self._run_batch(b, tone, glossary, trace) for b in batches))
+        verify = self.settings.verify if verify is None else verify
+        await asyncio.gather(*(self._run_batch(b, tone, glossary, trace, verify) for b in batches))
         outcomes = [w.outcome for w in works]
         with trace.step("record", changed=sum(o.changed for o in outcomes)):
             if self.recorder:
                 self.recorder.emit(trace, outcomes)
         return outcomes, trace
 
-    async def _run_batch(self, batch: list["_Work"], tone: Tone, glossary: Glossary, trace: Trace) -> None:
+    async def _run_batch(self, batch: list["_Work"], tone: Tone, glossary: Glossary, trace: Trace, verify: bool) -> None:
         await self._audit_batch(batch, tone, glossary, trace)
-        if self.settings.verify:
+        if verify:
             await self._verify(batch, tone, glossary, trace)
+
+    async def verify_edits(
+        self, edits: list[tuple[CopyItem, str, str]], tone: Tone, *, overrides: dict | None = None, client: str = "local"
+    ) -> list[str]:
+        """이미 나온 수정안 (문구, 수정문, 이유)를 검증해 원문으로 되돌릴 id를 돌려준다. 훅이 검수를 다 끝낸 뒤 남는 시간에 쓴다."""
+        trace = Trace(client=client, tool="verify")
+        works = []
+        for item, polished, reason in edits:
+            w = _Work(item)
+            w.outcome = ItemOutcome(id=item.id, original=item.text, polished=polished, changed=True, reason=reason)
+            works.append(w)
+        await self._verify(works, tone, merge_glossary(self.glossary, overrides or {}), trace)
+        return [w.item.id for w in works if not w.outcome.changed]
 
     async def _verify(self, batch: list["_Work"], tone: Tone, glossary: Glossary, trace: Trace) -> None:
         """바뀐 문구만 다시 물어 취향 수정을 원문으로 되돌린다. 실패하면 수정안을 그대로 둔다(놓침 쪽으로 무너지지 않게)."""
@@ -190,8 +205,10 @@ class Engine:
         w.finish(polished, True, str(row.get("reason") or ""), component)
         return None
 
-    async def audit(self, items: list[CopyItem], tone: Tone, *, overrides: dict | None = None, client: str = "local") -> AuditResult:
-        outcomes, trace = await self.run(items, tone, overrides=overrides, client=client, tool="audit")
+    async def audit(
+        self, items: list[CopyItem], tone: Tone, *, overrides: dict | None = None, client: str = "local", verify: bool | None = None
+    ) -> AuditResult:
+        outcomes, trace = await self.run(items, tone, overrides=overrides, client=client, tool="audit", verify=verify)
         src = {i.id: i for i in items}
         issues = [
             AuditIssue(id=o.id, original=o.original, suggested=o.polished, reason=o.reason, file=src[o.id].file, line=src[o.id].line)

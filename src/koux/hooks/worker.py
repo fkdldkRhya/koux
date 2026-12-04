@@ -56,10 +56,38 @@ async def _audit(items: list[dict], job: dict, settings: Settings, engine, timeo
             r = await c.post(settings.server_url.rstrip("/") + "/v1/audit", json=body, headers=headers)
         r.raise_for_status()
         return AuditResult.model_validate(r.json())
+    # 로컬 엔진은 검증 패스를 미루고(verify=False) 모든 문구를 먼저 검수한다. 검증은 _verify_phase가 남는 시간에 한다.
     return await asyncio.wait_for(
-        engine.audit([CopyItem(**i) for i in items], tone, overrides=job.get("overrides") or None, client=f"hook:{job['agent']}"),
+        engine.audit([CopyItem(**i) for i in items], tone, overrides=job.get("overrides") or None, client=f"hook:{job['agent']}", verify=False),
         timeout=timeout,
     )
+
+
+async def _verify_phase(job: dict, settings: Settings, engine, deadline: float, lock: tuple, edits: list[tuple[dict, str]]) -> None:
+    """검수가 끝난 뒤 남는 시간에 수정안을 검증하고, 취향 수정은 제안 목록에서 빼서 통과로 바꾼다.
+    시간이 모자라거나 실패하면 수정안을 그대로 둔다: 검증은 덜어 내는 단계라 건너뛰어도 놓치는 문구는 없다."""
+    tone, bs = Tone(job["tone"]), max(1, settings.batch_size)
+    for k in range(0, len(edits), bs):
+        chunk = edits[k : k + bs]
+        left = deadline - time.monotonic()
+        if left < MIN_CHUNK:
+            return
+        try:
+            reverted = set(await asyncio.wait_for(
+                engine.verify_edits([(CopyItem(**i), sug, why) for i, sug, why in chunk], tone,
+                                    overrides=job.get("overrides") or None, client=f"hook:{job['agent']}"),
+                timeout=left,
+            ))
+        except Exception:
+            return
+        with SessionState.locked(*lock) as st:
+            for i, sug, _ in chunk:
+                key = PendingIssue.make_key(i["file"], i["text"])
+                if i["id"] in reverted and key in st.pending:
+                    del st.pending[key]
+                    if all(p.suggested != sug for p in st.pending.values()):
+                        st.suggested.discard(text_hash(sug))
+                    st.passed.add(text_hash(i["text"]))
 
 
 def _resolved(st: SessionState, item: dict) -> bool:
@@ -105,7 +133,7 @@ async def _run(job: dict, settings: Settings, engine, deadline: float) -> tuple[
 
         engine = build_engine(settings, load_project_config(Path(job["cwd"])), quiet=True)
     bs = max(1, settings.batch_size)
-    unchecked, error = 0, None
+    unchecked, error, edits = 0, None, []
     for k in range(0, len(todo), bs):
         chunk = todo[k : k + bs]
         left = deadline - time.monotonic()
@@ -121,7 +149,15 @@ async def _run(job: dict, settings: Settings, engine, deadline: float) -> tuple[
             continue
         with SessionState.locked(*lock) as st:
             failed = _apply(st, root, chunk, result)
+            by_id = {i["id"]: i for i in chunk}
+            for iss in result.issues:
+                src = by_id.get(iss.id)
+                p = src and st.pending.get(PendingIssue.make_key(src["file"], src["text"]))
+                if p and p.original == iss.original:
+                    edits.append((src, p.suggested, p.reason))
         unchecked += len(failed)
+    if engine is not None and settings.verify and edits:
+        await _verify_phase(job, settings, engine, deadline, lock, edits)
     return unchecked, error
 
 

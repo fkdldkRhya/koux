@@ -102,3 +102,25 @@ def test_same_file_via_symlink_is_not_audited_twice(repo, settings, monkeypatch,
     core.handle_edit(EditEvent("claude", "s1", link, [EditedFile(link / "A.tsx", None)]), settings)
     core.handle_edit(EditEvent("claude", "s1", link, [EditedFile(repo / "A.tsx", None)]), settings)
     assert len(state(settings, link).jobs) == 1
+
+
+def test_worker_verifies_after_all_batches_and_reverts_pending(repo, settings, glossary, monkeypatch):
+    import json as _j
+
+    settings.batch_size, settings.verify, settings.verify_min_similarity = 2, True, 0.0
+    jid, jp = make_job(repo, settings, monkeypatch)
+    base = replacer({"문구 가입니다": ("문구 가예요", "r"), "문구 라입니다": ("문구 라예요", "r")})
+    kinds = []
+
+    def fn(messages):
+        if "<review>" in messages[-1]["content"]:
+            kinds.append("verify")
+            return _j.dumps({"rules": {"1": 0, "4": 1}})
+        kinds.append("audit")
+        return base(messages)
+
+    assert worker.process(jp, settings, engine=Engine(FakeAdapter(fn), glossary, settings))
+    assert kinds == ["audit", "audit", "verify"]  # 검증은 모든 문구를 검수한 뒤에 한 번
+    st = state(settings, repo)
+    assert [p.original for p in st.pending.values()] == ["문구 라입니다"]
+    assert text_hash("문구 가입니다") in st.passed and text_hash("문구 가예요") not in st.suggested
