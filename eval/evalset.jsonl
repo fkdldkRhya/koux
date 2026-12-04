@@ -1,0 +1,42 @@
+{"id": "e01", "text": "이 줄을 뺍니다", "component_type": "button", "tone": "friendly", "expected": "줄 삭제"}
+{"id": "e02", "text": "사이드바를 전환합니다", "component_type": "tooltip", "tone": "friendly", "expected": "사이드바 열기/닫기"}
+{"id": "e03", "text": "양식을 제출합니다", "component_type": "button", "tone": "friendly", "expected": "제출하기"}
+{"id": "e04", "text": "계속 진행하세요", "component_type": "button", "tone": "friendly", "expected": "계속하기"}
+{"id": "e05", "text": "당신의 계정이 삭제되었습니다", "component_type": "toast", "tone": "friendly", "expected": "계정을 삭제했어요"}
+{"id": "e06", "text": "3개의 항목이 선택되었습니다", "component_type": "label", "tone": "friendly", "expected": "3개 선택됨"}
+{"id": "e07", "text": "{{count}}개의 항목이 선택되었습니다", "component_type": "label", "tone": "friendly", "expected": "{{count}}개 선택됨"}
+{"id": "e08", "text": "저장이 성공적으로 완료되었습니다!", "component_type": "toast", "tone": "friendly", "expected": "저장했어요"}
+{"id": "e09", "text": "이름을 입력하세요...", "component_type": "placeholder", "tone": "friendly", "expected": "이름"}
+{"id": "e10", "text": "잘못된 입력입니다.", "component_type": "error", "tone": "friendly", "context": "이메일 형식 검증 실패"}
+{"id": "e11", "text": "표시할 데이터가 존재하지 않습니다", "component_type": "empty_state", "tone": "friendly", "context": "대시보드 차트 영역"}
+{"id": "e12", "text": "이 작업은 취소될 수 없습니다.", "component_type": "modal_body", "tone": "friendly", "context": "프로젝트 삭제 확인 모달"}
+{"id": "e13", "text": "정말로 이 프로젝트를 삭제하시겠습니까?", "component_type": "modal_title", "tone": "friendly"}
+{"id": "e14", "text": "링크가 클립보드에 복사되었습니다", "component_type": "toast", "tone": "friendly", "expected": "링크를 복사했어요"}
+{"id": "e15", "text": "파일을 업로드하는 중에 오류가 발생하였습니다", "component_type": "error", "tone": "friendly"}
+{"id": "e16", "text": "로그인에 성공하였습니다", "component_type": "toast", "tone": "friendly", "expected": "로그인했어요"}
+{"id": "e17", "text": "{name}님의 프로필이 업데이트되었습니다", "component_type": "toast", "tone": "friendly"}
+{"id": "e18", "text": "당신의 비밀번호는 최소 8자 이상이어야 합니다", "component_type": "error", "tone": "friendly", "context": "회원가입 비밀번호 입력"}
+{"id": "e19", "text": "설정에 대한 변경", "component_type": "label", "tone": "b2b", "expected": "설정 변경"}
+{"id": "e20", "text": "결과가 발견되지 않았습니다", "component_type": "empty_state", "tone": "b2b", "context": "검색 결과 목록"}
+{"id": "e21", "text": "변경 사항들이 저장되었습니다", "component_type": "toast", "tone": "b2b"}
+{"id": "e22", "text": "검색어를 여기에 입력하십시오", "component_type": "placeholder", "tone": "b2b"}
+{"id": "e23", "text": "<b>{count}</b>개의 파일들이 업로드되었습니다", "component_type": "toast", "tone": "friendly"}
+{"id": "e24", "text": "귀하의 요청이 처리되었습니다", "component_type": "toast", "tone": "formal", "context": "대출 신청 완료"}
+{"id": "e25", "text": "이 필드는 필수입니다", "component_type": "error", "tone": "friendly"}
+{"id": "e26", "text": "저장", "component_type": "button", "tone": "friendly", "expected": "저장"}
+{"id": "e27", "text": "삭제할까요?", "component_type": "modal_title", "tone": "friendly", "expected": "삭제할까요?"}
+{"id": "e28", "text": "저장했어요", "component_type": "toast", "tone": "friendly", "expected": "저장했어요"}
+{"id": "e29", "text": "이메일", "component_type": "label", "tone": "friendly", "expected": "이메일"}
+{"id": "e30", "text": "아직 만든 프로젝트가 없어요", "component_type": "empty_state", "tone": "friendly", "expected": "아직 만든 프로젝트가 없어요"}
+{"id": "e31", "text": "비밀번호가 맞지 않아요. 다시 입력해 주세요.", "component_type": "error", "tone": "friendly", "expected": "비밀번호가 맞지 않아요. 다시 입력해 주세요."}
+{"id": "e32", "text": "{name}님, 환영해요", "component_type": "toast", "tone": "friendly", "expected": "{name}님, 환영해요"}
+{"id": "e33", "text": "링크 복사", "component_type": "tooltip", "tone": "friendly", "expected": "링크 복사"}
+{"id": "e34", "text": "데이터 없음", "component_type": "empty_state", "tone": "b2b", "expected": "데이터 없음"}
+{"id": "e35", "text": "권한이 없습니다. 관리자에게 문의하세요.", "component_type": "error", "tone": "b2b", "expected": "권한이 없습니다. 관리자에게 문의하세요."}
+{"id": "e36", "text": "입력하신 정보를 다시 확인해 주십시오.", "component_type": "error", "tone": "formal", "expected": "입력하신 정보를 다시 확인해 주십시오."}
+{"id": "e37", "text": "다음", "component_type": "button", "tone": "friendly", "expected": "다음"}
+{"id": "e38", "text": "{{count}}개 선택됨", "component_type": "label", "tone": "friendly", "expected": "{{count}}개 선택됨"}
+{"id": "e39", "text": "검색", "component_type": "placeholder", "tone": "friendly", "expected": "검색"}
+{"id": "e40", "text": "되돌릴 수 없어요.", "component_type": "modal_body", "tone": "friendly", "expected": "되돌릴 수 없어요."}
+{"id": "e41", "text": "인터넷 연결을 확인해 주세요.", "component_type": "error", "tone": "friendly", "expected": "인터넷 연결을 확인해 주세요."}
+{"id": "e42", "text": "새 알림이 없어요", "component_type": "empty_state", "tone": "friendly", "expected": "새 알림이 없어요"}
