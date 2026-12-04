@@ -1,0 +1,152 @@
+"""훅 공통 로직: 편집 시 비동기 검수 시작 + 결과 전달, 종료 시 게이트."""
+
+import subprocess
+import sys
+import time
+import traceback
+import uuid
+from pathlib import Path
+
+from koux.config import Settings
+from koux.hooks import worker
+from koux.hooks.agents.base import EditEvent, StopDecision, StopEvent
+from koux.hooks.extract import extract_strings, is_target, is_test_file
+from koux.hooks.log import hook_log
+from koux.hooks.state import Job, PendingIssue, SessionState, text_hash
+from koux.projectcfg import ProjectConfig, load_project_config
+
+MAX_STOP_ROUNDS = 3
+POLL = 0.5
+
+
+def spawn_worker(job_path: Path) -> None:
+    subprocess.Popen(
+        [sys.executable, "-m", "koux.hooks.worker", str(job_path)],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+    )
+
+
+def render_feedback(issues: list[PendingIssue], root: Path | None = None) -> str:
+    def rel(p: str) -> str:
+        if root:
+            try:
+                return Path(p).resolve().relative_to(Path(root).resolve()).as_posix()
+            except ValueError:
+                pass
+        return p
+
+    lines = [f"[koux] 한국어 UI 문구 {len(issues)}건을 수정하세요."]
+    for i in issues:
+        loc = rel(i.file) + (f":{i.line}" if i.line else "")
+        lines.append(f'- {loc}  "{i.original}" → "{i.suggested}"' + (f"  ({i.reason})" if i.reason else ""))
+        if i.refs:
+            lines.append(f"  함께 바꿀 곳: {', '.join(i.refs[:8])}" + (f" 외 {len(i.refs) - 8}곳" if len(i.refs) > 8 else ""))
+    lines.append(
+        "수정 후 함께 표시된 테스트 기대값도 바꾸고 관련 테스트를 다시 실행하세요. 스냅샷은 테스트 러너의 업데이트 명령으로 갱신하세요. "
+        "의도한 문구라면 해당 줄에 `koux-ignore` 주석을 다세요."
+    )
+    return "\n".join(lines)
+
+
+def deliver_ready(st: SessionState) -> str | None:
+    fresh = [p for p in st.pending.values() if not p.delivered]
+    if not fresh:
+        return None
+    for p in fresh:
+        p.delivered = True
+    return render_feedback(fresh, Path(st.cwd))
+
+
+def _abs(path: Path, cwd: Path) -> Path:
+    path = Path(path)
+    return path if path.is_absolute() else Path(cwd) / path
+
+
+def handle_edit(ev: EditEvent, settings: Settings) -> str | None:
+    try:
+        jobs: list[Path] = []
+        with SessionState.locked(settings.home, ev.agent, ev.session_id, str(ev.cwd)) as st:
+            by_root: dict[Path, tuple[ProjectConfig, list[dict]]] = {}
+            for ef in ev.files:
+                path = _abs(ef.path, ev.cwd)
+                cfg = load_project_config(path.parent if path.parent.exists() else Path(ev.cwd))
+                if not path.is_file() or not is_target(path, cfg) or is_test_file(path):
+                    continue
+                full = path.read_text(encoding="utf-8", errors="replace")
+                bucket = by_root.setdefault(cfg.root, (cfg, []))[1]
+                for fd in extract_strings(path, full, ef.changed_text):
+                    h = text_hash(fd.text)
+                    if h in st.passed or h in st.suggested or PendingIssue.make_key(str(path), fd.text) in st.pending:
+                        continue
+                    if any(it["text"] == fd.text and it["file"] == str(path) for it in bucket):
+                        continue
+                    bucket.append({"id": str(len(bucket) + 1), "text": fd.text, "component_type": "auto",
+                                   "context": fd.context, "file": str(path), "line": fd.line or None})
+            for root, (cfg, items) in by_root.items():
+                if not items:
+                    continue
+                job_id = uuid.uuid4().hex[:12]
+                st.jobs[job_id] = Job(id=job_id, started_at=time.time(), items=items)
+                jobs.append(worker.write_job(settings.home, {
+                    "job_id": job_id, "agent": ev.agent, "session_id": ev.session_id, "cwd": str(root),
+                    "tone": (cfg.tone or settings.default_tone).value, "overrides": cfg.glossary or None, "items": items,
+                }))
+            message = deliver_ready(st)
+        for jp in jobs:
+            spawn_worker(jp)
+        hook_log(settings, f"edit {ev.agent}/{ev.session_id} files={len(ev.files)} jobs={len(jobs)} deliver={bool(message)}")
+        return message
+    except Exception:
+        hook_log(settings, "edit error\n" + traceback.format_exc())
+        return None
+
+
+def _wait_jobs(ev: StopEvent, settings: Settings) -> None:
+    deadline = time.monotonic() + settings.stop_wait
+    while True:
+        with SessionState.locked(settings.home, ev.agent, ev.session_id, str(ev.cwd)) as st:
+            stale = time.time() - settings.hook_timeout - 30
+            running = [j for j in st.jobs.values() if j.status == "running" and j.started_at > stale]
+        if not running or time.monotonic() > deadline:
+            return
+        time.sleep(POLL)
+
+
+def handle_stop(ev: StopEvent, settings: Settings) -> StopDecision:
+    try:
+        if not SessionState.path(settings.home, ev.agent, ev.session_id).exists():
+            return StopDecision(False)
+        _wait_jobs(ev, settings)
+        with SessionState.locked(settings.home, ev.agent, ev.session_id, str(ev.cwd)) as st:
+            retry = [j.id for j in st.jobs.values() if j.status == "failed" and not j.error_retried]
+            for jid in retry:
+                st.jobs[jid].error_retried = True
+        for jid in retry:  # 실패한 작업은 한 번 동기 재시도, 그래도 실패면 통과
+            jp = worker.job_path(settings.home, jid)
+            if jp.exists():
+                worker.process(jp, settings)
+        with SessionState.locked(settings.home, ev.agent, ev.session_id, str(ev.cwd)) as st:
+            for key, p in list(st.pending.items()):
+                try:
+                    count = Path(p.file).read_text(encoding="utf-8").count(p.original)
+                except OSError:
+                    count = 0
+                if count < p.baseline_count:
+                    del st.pending[key]
+            remaining = list(st.pending.values())
+            if not remaining:
+                st.stop_rounds = 0
+                return StopDecision(False)
+            if st.stop_rounds >= MAX_STOP_ROUNDS:
+                msg = f"[koux] 종료 차단 상한({MAX_STOP_ROUNDS}회)에 도달해 통과시킵니다. 남은 문구 {len(remaining)}건은 직접 확인하세요."
+                st.pending.clear()
+                st.stop_rounds = 0
+                hook_log(settings, f"stop {ev.agent}/{ev.session_id} cap reached")
+                return StopDecision(False, msg)
+            st.stop_rounds += 1
+            for p in remaining:
+                p.delivered = True
+            return StopDecision(True, render_feedback(remaining, Path(st.cwd)))
+    except Exception:
+        hook_log(settings, "stop error\n" + traceback.format_exc())
+        return StopDecision(False)

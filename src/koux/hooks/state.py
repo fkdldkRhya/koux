@@ -41,6 +41,7 @@ class Job(BaseModel):
     items: list[dict]
     status: Literal["running", "done", "failed"] = "running"
     error: str | None = None
+    error_retried: bool = False
 
 
 class SessionState(BaseModel):

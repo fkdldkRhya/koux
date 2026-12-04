@@ -135,3 +135,9 @@ async def test_recorder_called(settings, glossary):
     eng = Engine(FakeAdapter(echo_unchanged), glossary, settings, recorder=Rec())
     await eng.audit([CopyItem(id="1", text="가나")], Tone.FRIENDLY)
     assert seen == [("audit", 1)]
+
+
+async def test_audit_reports_failed_ids(engine_with):
+    eng = engine_with([AdapterError("down")])
+    r = await eng.audit([CopyItem(id="1", text="저장"), CopyItem(id="2", text="OK")], Tone.FRIENDLY)
+    assert r.failed_ids == ["1"] and r.issue_count == 0

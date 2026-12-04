@@ -58,6 +58,7 @@ class AuditResult(BaseModel):
     issue_count: int
     issues: list[AuditIssue]
     request_id: str
+    failed_ids: list[str] = []  # 모델 장애·검증 실패로 검수하지 못한 항목 (원문 유지)
 
 
 class PolishResult(BaseModel):

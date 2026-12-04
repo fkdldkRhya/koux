@@ -152,7 +152,8 @@ class Engine:
             AuditIssue(id=o.id, original=o.original, suggested=o.polished, reason=o.reason, file=src[o.id].file, line=src[o.id].line)
             for o in outcomes if o.changed
         ]
-        return AuditResult(checked_count=len(items), issue_count=len(issues), issues=issues, request_id=trace.request_id)
+        failed = [o.id for o in outcomes if o.fallback_reason]
+        return AuditResult(checked_count=len(items), issue_count=len(issues), issues=issues, request_id=trace.request_id, failed_ids=failed)
 
     async def polish(
         self, text: str, component_type: ComponentType, tone: Tone, context: str | None = None,
