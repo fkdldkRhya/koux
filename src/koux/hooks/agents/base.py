@@ -25,6 +25,7 @@ class StopEvent:
     session_id: str
     cwd: Path
     already_continued: bool = False
+    skip: bool = False  # 예: Cursor stop status != completed → 게이트 건너뜀
 
 
 @dataclass

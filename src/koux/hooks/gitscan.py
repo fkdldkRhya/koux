@@ -1,18 +1,22 @@
 """훅을 거치지 않은 편집(셸·스크립트로 쓴 파일) 보강: git 기준 변경 파일을 훑는다."""
 
+import os
 import re
 import subprocess
 from pathlib import Path
 
 from koux.hooks.agents.base import EditedFile
 
+# 저장소 git 설정이 프로그램을 실행하지 못하게 막는다 (fsmonitor·외부 diff·textconv·pager)
+SAFE_GIT = ["git", "-c", "core.fsmonitor=false", "-c", "diff.external=", "-c", "core.pager=cat", "-c", "core.hooksPath=/dev/null"]
 _HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 MAX_FILES = 200
 
 
 def _git(cwd: Path, *args: str) -> str | None:
     try:
-        r = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, timeout=10)
+        r = subprocess.run([*SAFE_GIT, "-C", str(cwd), *args], capture_output=True, text=True, timeout=10,
+                           env={**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_EXTERNAL_DIFF": "", "GIT_PAGER": "cat"})
     except (OSError, subprocess.TimeoutExpired):
         return None
     return r.stdout if r.returncode == 0 else None
@@ -25,7 +29,7 @@ def scan_git_changes(cwd: Path) -> list[EditedFile]:
         return []
     root = Path(top.strip())
     out: list[EditedFile] = []
-    diff = _git(root, "diff", "HEAD", "-U0", "--no-color", "--no-ext-diff") or ""
+    diff = _git(root, "diff", "HEAD", "-U0", "--no-color", "--no-ext-diff", "--no-textconv") or ""
     current: Path | None = None
     added: list[str] = []
 

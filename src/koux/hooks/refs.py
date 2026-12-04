@@ -5,6 +5,7 @@ import subprocess
 from pathlib import Path
 
 from koux.hooks.extract import SKIP_DIRS
+from koux.hooks.gitscan import SAFE_GIT
 
 MAX_REFS = 20
 _TEXT_SUFFIXES = {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte", ".json", ".snap", ".html", ".md", ".mdx", ".yaml", ".yml"}
@@ -24,8 +25,8 @@ def find_references(root: Path, text: str, exclude: Path | None) -> list[str]:
     out: list[str] = []
     try:
         r = subprocess.run(
-            ["git", "-C", str(root), "grep", "-n", "-I", "-F", "--untracked", "--", text],
-            capture_output=True, text=True, timeout=10,
+            [*SAFE_GIT, "-C", str(root), "grep", "-n", "-I", "-F", "--no-textconv", "--untracked", "--", text],
+            capture_output=True, text=True, timeout=10, env={**os.environ, "GIT_CONFIG_NOSYSTEM": "1"},
         )
         if r.returncode in (0, 1):
             for line in r.stdout.splitlines():

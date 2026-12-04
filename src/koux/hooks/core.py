@@ -121,6 +121,8 @@ def _wait_jobs(ev: StopEvent, settings: Settings) -> None:
 
 
 def handle_stop(ev: StopEvent, settings: Settings) -> StopDecision:
+    if ev.skip:
+        return StopDecision(False)
     try:
         # 훅을 거치지 않은 편집(셸 등)도 잡는다: git 변경분 중 아직 검수 안 된 문구를 작업으로 올린다
         changed = scan_git_changes(Path(ev.cwd))

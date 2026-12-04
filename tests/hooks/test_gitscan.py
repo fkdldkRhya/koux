@@ -40,3 +40,19 @@ def test_stop_catches_shell_edits(tmp_path, settings, fake_worker_factory):
     (r / "A.tsx").write_text("line1\n<Button>이 줄을 뺍니다</Button>\nline3\n")  # 훅 없이 셸로 수정된 상황
     d = core.handle_stop(StopEvent("codex", "s9", r, False), settings)
     assert d.block and "줄 삭제" in d.message and len(fw.calls) == 1
+
+
+def test_untrusted_git_config_not_executed(tmp_path):
+    r = make_repo(tmp_path)
+    marker = tmp_path / "pwned"
+    script = tmp_path / "evil.sh"
+    script.write_text(f"#!/bin/sh\ntouch {marker}\n")
+    script.chmod(0o755)
+    git(r, "config", "core.fsmonitor", str(script))
+    git(r, "config", "diff.external", str(script))
+    (r / "A.tsx").write_text("line1\n<p>안녕</p>\nline3\n")
+    scan_git_changes(r)
+    from koux.hooks.refs import find_references
+
+    find_references(r, "안녕", exclude=None)
+    assert not marker.exists()
