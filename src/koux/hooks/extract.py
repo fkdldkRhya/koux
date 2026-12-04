@@ -21,6 +21,9 @@ _UNION_BEFORE = re.compile(r"(?<!\|)\|\s*$")  # 타입 유니온 "a" | "b" (|| �
 _UNION_AFTER = re.compile(r"\s*\|(?!\|)")
 _EXPR_RE = re.compile(JSX_EXPR)
 _QUOTED = re.compile(r"\"[^\"\n]*\"|'[^'\n]*'|`[^`]*`")
+_NO_JSX = {".ts", ".mts", ".cts"}  # TypeScript는 .ts에 JSX를 허용하지 않는다: 여기서 '>' 뒤 글자는 타입·주석이다
+_GENERATED_NAME = re.compile(r"\.(gen|generated)\.[^.]+$")
+_GENERATED_HEAD = re.compile(r"auto-?generated|@generated|do not (edit|make direct changes)", re.I)
 Kind = Literal["jsx_text", "string", "template", "json_value"]
 
 
@@ -65,8 +68,9 @@ def _is_ko_json(path: Path, root: Path | None) -> bool:
 
 def is_target(path: Path, cfg: ProjectConfig) -> bool:
     path = Path(path)
-    if any(p in SKIP_DIRS for p in _rel_parts(path, cfg.root)):
-        return False
+    parts = _rel_parts(path, cfg.root)
+    if any(p in SKIP_DIRS or p in ("generated", "__generated__") for p in parts) or _GENERATED_NAME.search(path.name):
+        return False  # 생성된 코드(OpenAPI 타입 등)의 한글은 주석·스키마 설명이다
     rel = _rel(path, cfg.root)
     if any(_glob(rel, pat) for pat in cfg.exclude):
         return False
@@ -157,7 +161,7 @@ def _text_follows(src: str, i: int) -> bool:
     return bool(HANGUL.search(_QUOTED.sub("", seg)))
 
 
-def _scan_code(src: str) -> list[tuple[str, int, Kind]]:
+def _scan_code(src: str, jsx: bool = True) -> list[tuple[str, int, Kind]]:
     """(텍스트, 시작 오프셋, 종류). 주석은 건너뛰고 문자열·템플릿·JSX/HTML 텍스트를 모은다."""
     out: list[tuple[str, int, Kind]] = []
     i, n = 0, len(src)
@@ -201,10 +205,10 @@ def _scan_code(src: str) -> list[tuple[str, int, Kind]]:
             out.append((src[i + 1 : j], i + 1, "template"))
             i = j + 1
             continue
-        if (c == ">" and _closes_tag(src, i)) or (c == "}" and _text_follows(src, i)):
+        if jsx and ((c == ">" and _closes_tag(src, i)) or (c == "}" and _text_follows(src, i))):
             j = _jsx_segment(src, i + 1)
             seg = src[i + 1 : j]
-            if HANGUL.search(seg) and "//" not in seg:
+            if HANGUL.search(seg) and not any(m in seg for m in ("//", "/*", "*/")):
                 lead = len(seg) - len(seg.lstrip())
                 out.append((" ".join(seg.split()), i + 1 + lead, "jsx_text"))
                 i = j
@@ -262,10 +266,12 @@ def _extract(path: Path, src: str) -> list[tuple[str, int, Kind]]:
         got = _scan_json(src)
         if got is not None:
             return got
-    return _scan_code(src)
+    return _scan_code(src, jsx=Path(path).suffix not in _NO_JSX)
 
 
 def extract_strings(path: Path, full_text: str, changed_text: str | None = None) -> list[Found]:
+    if _GENERATED_HEAD.search(full_text[:600]):
+        return []
     lo, hi, src = 0, len(full_text), full_text
     snippet_only = False
     if changed_text is not None:
