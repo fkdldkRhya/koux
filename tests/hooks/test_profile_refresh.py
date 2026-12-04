@@ -67,3 +67,12 @@ def test_no_refresh_without_auto_block(repo, settings, monkeypatch):
     (repo / ".koux.yaml").write_text("tone: b2b\n", encoding="utf-8")  # 사람이 init을 돌린 적 없음 → 파일을 만들거나 바꾸지 않는다
     _, spawned = stop(repo, settings, monkeypatch)
     assert spawned == []
+
+
+def test_spawned_processes_ignore_repo_cwd_on_sys_path(monkeypatch):
+    """python -m은 cwd(사용자 저장소)를 sys.path에 넣는다: 저장소의 httpx.py 등이 훅 프로세스 코드를 가로채지 못하게 -P."""
+    seen = []
+    monkeypatch.setattr(core.subprocess, "Popen", lambda args, **kw: seen.append(args))
+    core.spawn_worker(Path("/tmp/j.json"))
+    core.spawn_profile(Path("/tmp/repo"))
+    assert all(a[1] == "-P" for a in seen) and len(seen) == 2

@@ -27,7 +27,7 @@ STOP_RESERVE = 3.0  # 대기 후 판정·응답에 남겨 둘 시간
 
 def spawn_worker(job_path: Path) -> None:
     subprocess.Popen(
-        [sys.executable, "-m", "koux.hooks.worker", str(job_path)],
+        [sys.executable, "-P", "-m", "koux.hooks.worker", str(job_path)],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
     )
 
@@ -37,7 +37,7 @@ PROFILE_CHECK_EVERY = 24 * 3600  # 같은 저장소의 갱신 확인은 하루 �
 
 def spawn_profile(root: Path) -> None:
     subprocess.Popen(
-        [sys.executable, "-m", "koux.profile", str(root)],
+        [sys.executable, "-P", "-m", "koux.profile", str(root)],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
     )
 
