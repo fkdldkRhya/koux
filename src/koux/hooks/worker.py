@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 import sys
 import time
 from pathlib import Path
@@ -14,6 +15,17 @@ from koux.hooks.refs import find_references
 from koux.hooks.state import PendingIssue, SessionState, text_hash
 from koux.projectcfg import load_project_config
 from koux.types import AuditResult, CopyItem, Tone
+
+
+MAX_SUGGESTED = 300
+MAX_REASON = 200
+_CTRL = re.compile(r"[\x00-\x1f\x7f]+")
+
+
+def clean(s: str, limit: int) -> str:
+    """모델 출력은 신뢰하지 않는다: 제어문자·줄바꿈 제거 + 길이 제한."""
+    s = _CTRL.sub(" ", s or "").strip()
+    return s if len(s) <= limit else s[: limit - 1] + "…"
 
 
 def job_path(home: Path, job_id: str) -> Path:
@@ -71,20 +83,22 @@ def process(path: Path, settings: Settings, engine=None) -> bool:
             issued = set()
             for iss in result.issues:
                 src = by_id.get(iss.id)
-                if not src:
+                if not src or iss.original != src["text"]:  # 보낸 문구와 다른 응답은 버린다
                     continue
                 issued.add(iss.id)
+                original = src["text"]
+                suggested = clean(iss.suggested, MAX_SUGGESTED)
                 f = Path(src["file"])
                 try:
-                    count = f.read_text(encoding="utf-8").count(iss.original)
+                    count = f.read_text(encoding="utf-8").count(original)
                 except OSError:
                     count = 1
-                key = PendingIssue.make_key(str(f), iss.original)
+                key = PendingIssue.make_key(str(f), original)
                 st.pending[key] = PendingIssue(
-                    key=key, file=str(f), line=src.get("line") or 0, original=iss.original, suggested=iss.suggested,
-                    reason=iss.reason, refs=find_references(root, iss.original, exclude=f), baseline_count=max(1, count),
+                    key=key, file=str(f), line=src.get("line") or 0, original=original, suggested=suggested,
+                    reason=clean(iss.reason, MAX_REASON), refs=find_references(root, original, exclude=f), baseline_count=max(1, count),
                 )
-                st.suggested.add(text_hash(iss.suggested))
+                st.suggested.add(text_hash(suggested))
             failed = set(result.failed_ids)
             for i in job["items"]:
                 if i["id"] not in issued and i["id"] not in failed:
