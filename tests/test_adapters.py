@@ -71,3 +71,12 @@ async def test_health_null_model_list(respx_mock, settings):
     respx_mock.get("http://localhost:11434/v1/models").respond(json={"object": "list", "data": None})
     ok, msg = await OpenAICompatAdapter(settings).health()
     assert not ok and "gemma3:12b" in msg
+
+
+async def test_seed_sent_only_when_set(respx_mock, settings):
+    route = respx_mock.post(URL).respond(json={"choices": [{"message": {"content": "x"}}]})
+    await OpenAICompatAdapter(settings).generate([], temperature=0, max_tokens=1)
+    settings.seed = 7
+    await OpenAICompatAdapter(settings).generate([], temperature=0, max_tokens=1)
+    assert "seed" not in json.loads(route.calls[0].request.content)
+    assert json.loads(route.calls[1].request.content)["seed"] == 7

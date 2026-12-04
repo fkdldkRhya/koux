@@ -1,0 +1,65 @@
+{"id": "h01", "text": "초대하기", "component_type": "button", "tone": "friendly", "label": "keep", "expected": "초대하기"}
+{"id": "h02", "text": "초대 수락", "component_type": "button", "tone": "friendly", "label": "keep", "expected": "초대 수락"}
+{"id": "h03", "text": "파일 올리기", "component_type": "button", "tone": "friendly", "label": "keep", "expected": "파일 올리기"}
+{"id": "h04", "text": "결제하기", "component_type": "button", "tone": "friendly", "label": "keep", "expected": "결제하기"}
+{"id": "h05", "text": "결제 내역 보기", "component_type": "button", "tone": "friendly", "label": "keep", "expected": "결제 내역 보기"}
+{"id": "h06", "text": "초대 링크를 보냈어요", "component_type": "toast", "tone": "friendly", "label": "keep", "expected": "초대 링크를 보냈어요"}
+{"id": "h07", "text": "설정을 바꿨어요", "component_type": "toast", "tone": "friendly", "label": "keep", "expected": "설정을 바꿨어요"}
+{"id": "h08", "text": "주문을 취소했어요", "component_type": "toast", "tone": "friendly", "label": "keep", "expected": "주문을 취소했어요"}
+{"id": "h09", "text": "이메일 형식이 아니에요. 다시 확인해 주세요.", "component_type": "error", "tone": "friendly", "label": "keep", "expected": "이메일 형식이 아니에요. 다시 확인해 주세요."}
+{"id": "h10", "text": "잠시 후 다시 시도해 주세요.", "component_type": "error", "tone": "friendly", "label": "keep", "expected": "잠시 후 다시 시도해 주세요."}
+{"id": "h11", "text": "이미 가입한 이메일이에요.", "component_type": "error", "tone": "friendly", "label": "keep", "expected": "이미 가입한 이메일이에요.", "context": "회원가입 폼 이메일 중복 검사"}
+{"id": "h12", "text": "아직 받은 메시지가 없어요", "component_type": "empty_state", "tone": "friendly", "label": "keep", "expected": "아직 받은 메시지가 없어요"}
+{"id": "h13", "text": "장바구니가 비어 있어요", "component_type": "empty_state", "tone": "friendly", "label": "keep", "expected": "장바구니가 비어 있어요"}
+{"id": "h14", "text": "팀에서 나갈까요?", "component_type": "modal_title", "tone": "friendly", "label": "keep", "expected": "팀에서 나갈까요?"}
+{"id": "h15", "text": "변경 사항을 버릴까요?", "component_type": "modal_title", "tone": "friendly", "label": "keep", "expected": "변경 사항을 버릴까요?"}
+{"id": "h16", "text": "나가면 이 팀의 문서를 더 이상 볼 수 없어요.", "component_type": "modal_body", "tone": "friendly", "label": "keep", "expected": "나가면 이 팀의 문서를 더 이상 볼 수 없어요.", "context": "팀 나가기 확인 모달"}
+{"id": "h17", "text": "전화번호", "component_type": "label", "tone": "friendly", "label": "keep", "expected": "전화번호"}
+{"id": "h18", "text": "생년월일", "component_type": "label", "tone": "friendly", "label": "keep", "expected": "생년월일"}
+{"id": "h19", "text": "{count}명 참여 중", "component_type": "label", "tone": "friendly", "label": "keep", "expected": "{count}명 참여 중"}
+{"id": "h20", "text": "예) 010-1234-5678", "component_type": "placeholder", "tone": "friendly", "label": "keep", "expected": "예) 010-1234-5678"}
+{"id": "h21", "text": "메시지 입력", "component_type": "placeholder", "tone": "friendly", "label": "keep", "expected": "메시지 입력"}
+{"id": "h22", "text": "새로고침", "component_type": "tooltip", "tone": "friendly", "label": "keep", "expected": "새로고침"}
+{"id": "h23", "text": "알림 끄기", "component_type": "tooltip", "tone": "friendly", "label": "keep", "expected": "알림 끄기"}
+{"id": "h24", "text": "{name}님, 다시 만나서 반가워요", "component_type": "general", "tone": "friendly", "label": "keep", "expected": "{name}님, 다시 만나서 반가워요"}
+{"id": "h25", "text": "내보내기", "component_type": "button", "tone": "b2b", "label": "keep", "expected": "내보내기"}
+{"id": "h26", "text": "변경 사항 적용됨", "component_type": "toast", "tone": "b2b", "label": "keep", "expected": "변경 사항 적용됨"}
+{"id": "h27", "text": "로그인이 필요합니다.", "component_type": "error", "tone": "b2b", "label": "keep", "expected": "로그인이 필요합니다."}
+{"id": "h28", "text": "마지막 수정일", "component_type": "label", "tone": "b2b", "label": "keep", "expected": "마지막 수정일"}
+{"id": "h29", "text": "검색 결과 없음", "component_type": "empty_state", "tone": "b2b", "label": "keep", "expected": "검색 결과 없음"}
+{"id": "h30", "text": "이체를 완료했습니다.", "component_type": "toast", "tone": "formal", "label": "keep", "expected": "이체를 완료했습니다."}
+{"id": "h31", "text": "비밀번호가 일치하지 않습니다. 다시 입력해 주십시오.", "component_type": "error", "tone": "formal", "label": "keep", "expected": "비밀번호가 일치하지 않습니다. 다시 입력해 주십시오."}
+{"id": "h32", "text": "계좌를 해지하시겠습니까?", "component_type": "modal_title", "tone": "formal", "label": "keep", "expected": "계좌를 해지하시겠습니까?"}
+{"id": "h33", "text": "최근 거래 내역이 없습니다.", "component_type": "empty_state", "tone": "formal", "label": "keep", "expected": "최근 거래 내역이 없습니다."}
+{"id": "h34", "text": "변경 사항들을 저장합니다", "component_type": "button", "tone": "friendly", "label": "change"}
+{"id": "h35", "text": "로그인을 수행", "component_type": "button", "tone": "friendly", "label": "change"}
+{"id": "h36", "text": "삭제를 진행하세요", "component_type": "button", "tone": "friendly", "label": "change"}
+{"id": "h37", "text": "비밀번호가 성공적으로 변경되었습니다!", "component_type": "toast", "tone": "friendly", "label": "change"}
+{"id": "h38", "text": "당신의 초대가 전송되었습니다", "component_type": "toast", "tone": "friendly", "label": "change"}
+{"id": "h39", "text": "{count}개의 파일들이 업로드되었습니다", "component_type": "toast", "tone": "friendly", "label": "change"}
+{"id": "h40", "text": "<b>{name}</b>님이 초대되었습니다", "component_type": "toast", "tone": "friendly", "label": "change"}
+{"id": "h41", "text": "요청된 리소스를 찾을 수 없습니다.", "component_type": "error", "tone": "friendly", "label": "change"}
+{"id": "h42", "text": "인증에 실패하였습니다.", "component_type": "error", "tone": "friendly", "label": "change", "context": "로그인 API 401 응답"}
+{"id": "h43", "text": "입력된 값은 유효하지 않습니다.", "component_type": "error", "tone": "friendly", "label": "change"}
+{"id": "h44", "text": "네트워크 오류가 발생되었습니다.", "component_type": "error", "tone": "friendly", "label": "change"}
+{"id": "h45", "text": "{field} 필드는 비어 있을 수 없습니다.", "component_type": "error", "tone": "friendly", "label": "change"}
+{"id": "h46", "text": "어떤 알림도 존재하지 않습니다", "component_type": "empty_state", "tone": "friendly", "label": "change"}
+{"id": "h47", "text": "검색된 결과가 발견되지 않았습니다", "component_type": "empty_state", "tone": "friendly", "label": "change"}
+{"id": "h48", "text": "당신은 정말로 로그아웃하기를 원합니까?", "component_type": "modal_title", "tone": "friendly", "label": "change"}
+{"id": "h49", "text": "이 행동은 되돌려질 수 없습니다.", "component_type": "modal_body", "tone": "friendly", "label": "change"}
+{"id": "h50", "text": "당신의 모든 데이터는 영구적으로 삭제될 것입니다.", "component_type": "modal_body", "tone": "friendly", "label": "change"}
+{"id": "h51", "text": "당신의 전화번호", "component_type": "label", "tone": "friendly", "label": "change"}
+{"id": "h52", "text": "선택된 {count}개의 항목들", "component_type": "label", "tone": "friendly", "label": "change"}
+{"id": "h53", "text": "여기에 검색어를 입력하십시오...", "component_type": "placeholder", "tone": "friendly", "label": "change"}
+{"id": "h54", "text": "당신의 비밀번호를 입력합니다", "component_type": "placeholder", "tone": "friendly", "label": "change"}
+{"id": "h55", "text": "클릭하여 파일을 다운로드하십시오", "component_type": "tooltip", "tone": "friendly", "label": "change"}
+{"id": "h56", "text": "이 아이콘은 설정을 여는 데 사용됩니다", "component_type": "tooltip", "tone": "friendly", "label": "change"}
+{"id": "h57", "text": "당신의 구독이 갱신되었습니다", "component_type": "general", "tone": "friendly", "label": "change"}
+{"id": "h58", "text": "결제에 대한 처리가 완료되었습니다", "component_type": "general", "tone": "friendly", "label": "change"}
+{"id": "h59", "text": "업데이트가 이용 가능합니다", "component_type": "general", "tone": "friendly", "label": "change"}
+{"id": "h60", "text": "저장이 성공적으로 완료되었어요!", "component_type": "toast", "tone": "b2b", "label": "change"}
+{"id": "h61", "text": "아무것도 없어요 😢", "component_type": "empty_state", "tone": "b2b", "label": "change"}
+{"id": "h62", "text": "앗! 뭔가 잘못됐어요", "component_type": "error", "tone": "b2b", "label": "change"}
+{"id": "h63", "text": "송금 완료됐어요!", "component_type": "toast", "tone": "formal", "label": "change"}
+{"id": "h64", "text": "비번 틀림", "component_type": "error", "tone": "formal", "label": "change"}
+{"id": "h65", "text": "당신의 계좌는 해지될 것입니다.", "component_type": "modal_body", "tone": "formal", "label": "change"}

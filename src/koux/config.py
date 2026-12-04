@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     model: str = "gemma3:12b"
     api_base_key: str | None = None
     temperature: float = 0.2
+    seed: int | None = None  # 재현 측정용. 지원하는 서버(Ollama 등)에만 전달
     max_tokens: int = 2048
     request_timeout: float = 120.0
 

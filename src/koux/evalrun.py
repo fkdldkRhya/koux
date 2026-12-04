@@ -9,8 +9,11 @@ from pathlib import Path
 from koux.engine import Engine
 from koux.types import ComponentType, CopyItem, ItemOutcome, Tone
 
-# 스펙 §13 1단계 합격선
-THRESHOLDS = {"placeholder_failures": 0, "parse_failure_rate": 0.02, "overcorrection_rate": 0.10, "latency_p95": 3.0}
+# 합격선: docs/superpowers/specs/2026-12-04-batch-reliability-goals.md (G2~G6)
+THRESHOLDS = {
+    "placeholder_failures": 0, "parse_failure_rate": 0.02, "overcorrection_rate": 0.10, "recall": 0.85,
+    "unreviewed": 0, "call_p95": 30.0, "seconds_per_item": 4.0,
+}
 
 
 @dataclass
@@ -25,6 +28,8 @@ class EvalRow:
     reason: str
     fallback_reason: str | None
     seconds: float
+    label: str | None = None  # keep | change | None(정답 없음)
+    run: int = 0
 
 
 @dataclass
@@ -33,19 +38,37 @@ class EvalReport:
     placeholder_failures: int = 0
     overcorrections: int = 0
     keep_total: int = 0
+    recalled: int = 0
+    change_total: int = 0
     parse_failures: int = 0
+    unreviewed: int = 0
     latency_p50: float = 0.0
     latency_p95: float = 0.0
     exact_match: int = 0
     expected_total: int = 0
+    call_seconds: list[float] = field(default_factory=list)
+    seconds_per_item: float = 0.0
+    flips: list[str] = field(default_factory=list)
 
     @property
     def overcorrection_rate(self) -> float:
         return self.overcorrections / self.keep_total if self.keep_total else 0.0
 
     @property
+    def recall(self) -> float:
+        return self.recalled / self.change_total if self.change_total else 1.0
+
+    @property
     def parse_failure_rate(self) -> float:
         return self.parse_failures / len(self.rows) if self.rows else 0.0
+
+    @property
+    def call_p50(self) -> float:
+        return _pct(self.call_seconds, 50)
+
+    @property
+    def call_p95(self) -> float:
+        return _pct(self.call_seconds, 95)
 
 
 def _pct(values: list[float], p: float) -> float:
@@ -56,34 +79,67 @@ def _pct(values: list[float], p: float) -> float:
     return statistics.quantiles(values, n=100, method="inclusive")[int(p) - 1]
 
 
-async def run_eval(engine: Engine, path: Path, tone_default: Tone) -> EvalReport:
+def _label(r: dict) -> str | None:
+    if r.get("label"):
+        return r["label"]
+    if r.get("expected") is None:
+        return None
+    return "keep" if r["expected"] == r["text"] else "change"
+
+
+async def run_eval(
+    engine: Engine, path: Path, tone_default: Tone, *, batch: int = 1, repeat: int = 1, auto_component: bool = False
+) -> EvalReport:
+    """평가셋을 톤별로 묶어 batch개씩 한 번에 보낸다. 엔진의 batch_size는 batch 이상이어야 한 호출로 나간다."""
+    data = [json.loads(l) for l in Path(path).read_text(encoding="utf-8").splitlines() if l.strip()]
+    groups: dict[Tone, list[dict]] = {}
+    for r in data:
+        groups.setdefault(Tone(r.get("tone") or tone_default), []).append(r)
     rep = EvalReport()
-    for line in Path(path).read_text(encoding="utf-8").splitlines():
-        if not line.strip():
-            continue
-        r = json.loads(line)
-        tone = Tone(r.get("tone") or tone_default)
-        item = CopyItem(id=str(r["id"]), text=r["text"], component_type=ComponentType(r.get("component_type", "general")), context=r.get("context"))
-        t = time.perf_counter()
-        outcomes, _ = await engine.run([item], tone, tool="eval")
-        o: ItemOutcome = outcomes[0]
-        secs = time.perf_counter() - t
-        exp = r.get("expected")
-        rep.rows.append(EvalRow(item.id, item.text, item.component_type.value, tone.value, exp, o.polished, o.changed, o.reason, o.fallback_reason, secs))
-        fb = o.fallback_reason or ""
-        if fb.startswith("placeholder_mismatch"):
-            rep.placeholder_failures += 1
-        if fb.startswith(("bad_json", "missing_id")):
-            rep.parse_failures += 1
-        if exp is not None:
-            rep.expected_total += 1
-            if o.polished == exp:
-                rep.exact_match += 1
-            if exp == item.text:
-                rep.keep_total += 1
-                if o.changed:
-                    rep.overcorrections += 1
-    secs = [row.seconds for row in rep.rows]
-    rep.latency_p50 = _pct(secs, 50)
-    rep.latency_p95 = _pct(secs, 95)
+    t_all = 0.0
+    seen: dict[str, set[bool]] = {}
+    for run in range(repeat):
+        for tone, rs in groups.items():
+            for k in range(0, len(rs), max(1, batch)):
+                chunk = rs[k : k + max(1, batch)]
+                items = [
+                    CopyItem(id=str(r["id"]), text=r["text"], context=r.get("context"),
+                             component_type=ComponentType.AUTO if auto_component else ComponentType(r.get("component_type", "general")))
+                    for r in chunk
+                ]
+                t = time.perf_counter()
+                outcomes, trace = await engine.run(items, tone, tool="eval")
+                secs = time.perf_counter() - t
+                t_all += secs
+                rep.call_seconds += [s.ms / 1000 for s in trace.steps if s.name == "call"]
+                for r, item, o in zip(chunk, items, outcomes):
+                    _score(rep, r, item, o, tone, secs / len(chunk), run)
+                    seen.setdefault(item.id, set()).add(o.changed)
+    per_item = [row.seconds for row in rep.rows]
+    rep.latency_p50 = _pct(per_item, 50)
+    rep.latency_p95 = _pct(per_item, 95)
+    rep.seconds_per_item = t_all / len(rep.rows) if rep.rows else 0.0
+    rep.flips = [i for i, v in seen.items() if len(v) > 1]
     return rep
+
+
+def _score(rep: EvalReport, r: dict, item: CopyItem, o: ItemOutcome, tone: Tone, secs: float, run: int) -> None:
+    exp, label = r.get("expected"), _label(r)
+    rep.rows.append(EvalRow(item.id, item.text, r.get("component_type", "general"), tone.value, exp, o.polished, o.changed,
+                            o.reason, o.fallback_reason, secs, label, run))
+    fb = o.fallback_reason or ""
+    if fb:
+        rep.unreviewed += 1
+    if fb.startswith("placeholder_mismatch"):
+        rep.placeholder_failures += 1
+    if fb.startswith(("bad_json", "missing_id")):
+        rep.parse_failures += 1
+    if exp is not None:
+        rep.expected_total += 1
+        rep.exact_match += o.polished == exp
+    if label == "keep":
+        rep.keep_total += 1
+        rep.overcorrections += o.changed
+    elif label == "change":
+        rep.change_total += 1
+        rep.recalled += o.changed

@@ -95,3 +95,20 @@ def test_model_flag_overrides_settings(cmd, runner, monkeypatch, settings, gloss
     r = runner.invoke(cli.app, [*cmd, "--model", "gemma4:26b-a4b"])
     assert r.exit_code == 0, r.output
     assert seen["model"] == "gemma4:26b-a4b"
+
+
+def test_eval_batch_options_reach_engine_and_report(runner, monkeypatch, settings, glossary, tmp_path):
+    seen = {}
+
+    def build(s, project=None, **kw):
+        seen.update(batch=s.batch_size, temperature=s.temperature, seed=s.seed)
+        return Engine(FakeAdapter(replacer({})), glossary, s)
+
+    monkeypatch.setattr(cli, "build_engine", build)
+    monkeypatch.setattr(cli, "Settings", lambda: settings)
+    out = tmp_path / "r.json"
+    r = runner.invoke(cli.app, ["eval", "eval/holdout.jsonl", "--batch", "8", "--temperature", "0", "--seed", "3", "--auto", "--out", str(out)])
+    assert r.exit_code == 0, r.output
+    assert seen == {"batch": 8, "temperature": 0.0, "seed": 3}
+    rep = json.loads(out.read_text())
+    assert rep["keep_total"] >= 30 and rep["change_total"] >= 30 and "call_p95" in rep and "flips" in rep

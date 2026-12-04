@@ -78,20 +78,39 @@ def eval_cmd(
     path: Path = typer.Argument(..., exists=True, help="평가셋 JSONL"),
     show_all: bool = typer.Option(False, "--all", help="바뀌지 않은 항목도 표시"),
     model: str | None = typer.Option(None, "--model", "-m", help=MODEL_HELP),
+    batch: int = typer.Option(1, "--batch", "-b", help="한 번에 보낼 문구 수 (훅은 여러 개를 묶어 보냄)"),
+    repeat: int = typer.Option(1, "--repeat", "-r", help="같은 조건으로 반복해 판정이 흔들리는 문구를 찾음"),
+    auto: bool = typer.Option(False, "--auto", help="컴포넌트를 알려 주지 않고 모델이 추론하게 함 (훅과 같은 조건)"),
+    temperature: float | None = typer.Option(None, "--temperature", help="샘플링 온도 (기본: 설정값)"),
+    seed: int | None = typer.Option(None, "--seed", help="재현용 시드"),
+    out: Path | None = typer.Option(None, "--out", help="요약을 JSON으로 저장"),
 ) -> None:
     """평가셋을 돌려 품질 지표를 합격선과 비교한다."""
-    settings = load_settings(model)
+    update = {"batch_size": max(batch, 1)}
+    if temperature is not None:
+        update["temperature"] = temperature
+    if seed is not None:
+        update["seed"] = seed
+    settings = load_settings(model).model_copy(update=update)
     engine = build_engine(settings, quiet=True)
     con = make_console()
-    with con.status(f"{settings.model}로 평가 중…"):
-        rep = asyncio.run(run_eval(engine, path, settings.default_tone))
+    with con.status(f"{settings.model}로 평가 중… (배치 {batch}, {repeat}회)"):
+        rep = asyncio.run(run_eval(engine, path, settings.default_tone, batch=batch, repeat=repeat, auto_component=auto))
     tbl = Table(box=box.SIMPLE_HEAD, show_lines=False)
     for col in ("id", "컴포넌트", "원문", "제안", "정답", ""):
         tbl.add_column(col)
     for r in rep.rows:
-        if not (show_all or r.changed or r.fallback_reason or (r.expected is not None and r.polished != r.expected)):
+        if r.run:
             continue
-        mark = "" if r.expected is None else ("[green]✓[/]" if r.polished == r.expected else "[red]✗[/]")
+        wrong = (r.label == "keep" and r.changed) or (r.label == "change" and not r.changed)
+        if not (show_all or r.changed or r.fallback_reason or wrong or (r.expected is not None and r.polished != r.expected)):
+            continue
+        if r.label == "change" and r.expected is None:
+            mark = "[green]✓[/]" if r.changed else "[red]✗ 놓침[/]"
+        else:
+            mark = "" if r.expected is None else ("[green]✓[/]" if r.polished == r.expected else "[red]✗[/]")
+        if r.id in rep.flips:
+            mark += " [yellow]흔들림[/]"
         if r.fallback_reason:
             mark += f" [yellow]{escape(r.fallback_reason[:30])}[/]"
         tbl.add_row(r.id, r.component_type, escape(r.text), escape(r.polished) if r.changed else "[dim]그대로[/]", escape(r.expected or ""), mark)
@@ -100,13 +119,33 @@ def eval_cmd(
     def verdict(ok: bool) -> str:
         return "[green]✓[/]" if ok else "[red]✗[/]"
 
+    T = THRESHOLDS
     summary = Table.grid(padding=(0, 2))
-    summary.add_row("변수·태그 누락", f"{rep.placeholder_failures}건", verdict(rep.placeholder_failures <= THRESHOLDS["placeholder_failures"]))
-    summary.add_row("JSON 실패율", f"{rep.parse_failure_rate:.1%}", verdict(rep.parse_failure_rate < THRESHOLDS["parse_failure_rate"]))
-    summary.add_row("과교정", f"{rep.overcorrections}/{rep.keep_total} ({rep.overcorrection_rate:.1%})", verdict(rep.overcorrection_rate < THRESHOLDS["overcorrection_rate"]))
-    summary.add_row("지연 p50 / p95", f"{rep.latency_p50:.2f}s / {rep.latency_p95:.2f}s", verdict(rep.latency_p95 <= THRESHOLDS["latency_p95"]))
-    summary.add_row("정답 일치", f"{rep.exact_match}/{rep.expected_total}", "")
-    con.print(Panel(summary, title=f"평가 결과 · {settings.model} · {len(rep.rows)}건", title_align="left", box=box.ROUNDED, border_style="#8B5CF6", expand=False))
+    summary.add_row("변수·태그 누락", f"{rep.placeholder_failures}건", verdict(rep.placeholder_failures <= T["placeholder_failures"]))
+    summary.add_row("JSON 실패율", f"{rep.parse_failure_rate:.1%}", verdict(rep.parse_failure_rate < T["parse_failure_rate"]))
+    summary.add_row("미검수", f"{rep.unreviewed}건", verdict(rep.unreviewed <= T["unreviewed"]))
+    summary.add_row("과교정", f"{rep.overcorrections}/{rep.keep_total} ({rep.overcorrection_rate:.1%})", verdict(rep.overcorrection_rate <= T["overcorrection_rate"]))
+    if rep.change_total:
+        summary.add_row("고칠 문구 고침", f"{rep.recalled}/{rep.change_total} ({rep.recall:.1%})", verdict(rep.recall >= T["recall"]))
+    summary.add_row("호출 p50 / p95", f"{rep.call_p50:.1f}s / {rep.call_p95:.1f}s", verdict(rep.call_p95 <= T["call_p95"]))
+    summary.add_row("문구당", f"{rep.seconds_per_item:.2f}s", verdict(rep.seconds_per_item <= T["seconds_per_item"]))
+    if rep.expected_total:
+        summary.add_row("정답 일치", f"{rep.exact_match}/{rep.expected_total}", "")
+    if repeat > 1:
+        summary.add_row("흔들린 문구", f"{len(rep.flips)}건 {' '.join(rep.flips[:10])}", "")
+    title = f"평가 결과 · {settings.model} · {len(rep.rows)}건 · 배치 {batch}"
+    con.print(Panel(summary, title=title, title_align="left", box=box.ROUNDED, border_style="#8B5CF6", expand=False))
+    if out:
+        out.write_text(json.dumps(_summary(rep, settings.model, batch, repeat, auto), ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def _summary(rep, model: str, batch: int, repeat: int, auto: bool) -> dict:
+    keys = ("placeholder_failures", "parse_failure_rate", "unreviewed", "overcorrections", "keep_total", "overcorrection_rate",
+            "recalled", "change_total", "recall", "call_p50", "call_p95", "seconds_per_item", "exact_match", "expected_total", "flips")
+    d = {"model": model, "batch": batch, "repeat": repeat, "auto": auto, **{k: getattr(rep, k) for k in keys}}
+    d["calls"] = len(rep.call_seconds)
+    d["wrong"] = sorted({r.id for r in rep.rows if (r.label == "keep" and r.changed) or (r.label == "change" and not r.changed)})
+    return d
 
 
 def _lan_ip() -> str:

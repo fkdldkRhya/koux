@@ -20,6 +20,8 @@ class OpenAICompatAdapter(ModelAdapter):
         self, messages: list[dict], *, temperature: float, max_tokens: int, json_mode: bool = False
     ) -> str:
         body = {"model": self.model, "messages": messages, "temperature": temperature, "max_tokens": max_tokens}
+        if self.settings.seed is not None:
+            body["seed"] = self.settings.seed
         use_json = json_mode and self._json_mode_ok
         if use_json:
             body["response_format"] = {"type": "json_object"}
