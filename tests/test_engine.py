@@ -177,7 +177,7 @@ ITEMS = [CopyItem(id="1", text="이 줄을 뺍니다"), CopyItem(id="2", text="�
 
 
 async def test_verify_reverts_taste_edits(engine_with, settings):
-    settings.verify = True
+    settings.verify, settings.verify_min_similarity = True, 0.0  # 크기 조건은 별도 테스트
     eng = engine_with([two_edits(), json.dumps({"rules": {"1": 2, "2": 0}})])
     r = await eng.audit(ITEMS, Tone.FRIENDLY)
     assert [i.id for i in r.issues] == ["1"] and r.failed_ids == []
