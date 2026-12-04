@@ -2,6 +2,7 @@
 
 import asyncio
 import re
+from difflib import SequenceMatcher
 from typing import Protocol
 
 from koux.adapters.base import AdapterError, ModelAdapter
@@ -9,12 +10,13 @@ from koux.config import Settings
 from koux.glossary import Glossary, merge_glossary
 from koux.jsonparse import extract_json
 from koux.placeholders import placeholder_multiset, protect, restore
-from koux.prompt import MaskedItem, build_messages
+from koux.prompt import MaskedItem, build_messages, build_verify_messages
 from koux.trace import Trace
 from koux.types import AuditIssue, AuditResult, ComponentType, CopyItem, ItemOutcome, PolishResult, Tone
 
 _HANGUL = re.compile(r"[가-힣]")
 _SPACE = re.compile(r"\s+")
+VERIFY_MAX_TOKENS = 96  # {"rules": {id: 번호}}만 받는다. 형식을 어기고 길게 쓰면 잘려서 실패 → 수정안 유지
 
 
 def _squash(s: str) -> str:
@@ -84,6 +86,41 @@ class Engine:
         return outcomes, trace
 
     async def _run_batch(self, batch: list["_Work"], tone: Tone, glossary: Glossary, trace: Trace) -> None:
+        await self._audit_batch(batch, tone, glossary, trace)
+        if self.settings.verify:
+            await self._verify(batch, tone, glossary, trace)
+
+    async def _verify(self, batch: list["_Work"], tone: Tone, glossary: Glossary, trace: Trace) -> None:
+        """바뀐 문구만 다시 물어 취향 수정을 원문으로 되돌린다. 실패하면 수정안을 그대로 둔다(놓침 쪽으로 무너지지 않게)."""
+        changed = [w for w in batch if w.outcome and w.outcome.changed]
+        if not changed:
+            return
+        edits = [(MaskedItem(w.item.id, w.masked, w.item.component_type, w.item.context), protect(w.outcome.polished.strip())[0], w.outcome.reason or "") for w in changed]
+        messages = build_verify_messages(edits, tone, glossary)
+        try:
+            async with self._sem:
+                with trace.step("call", attempt="verify") as d:
+                    raw = await self.adapter.generate(messages, temperature=self.settings.temperature, max_tokens=VERIFY_MAX_TOKENS, json_mode=True)
+                    d["raw"] = raw
+            data = extract_json(raw)
+            rules = data.get("rules") if isinstance(data, dict) else None
+            rules = {str(k): str(v).strip() for k, v in rules.items()} if isinstance(rules, dict) else {}
+        except (AdapterError, ValueError):
+            rules = {}
+        reverted = []
+        with trace.step("verify", rules=rules) as d:
+            for w in changed:
+                rule = rules.get(w.item.id)
+                w.outcome.verify_rule = rule
+                small = SequenceMatcher(None, w.item.text, w.outcome.polished).ratio() >= self.settings.verify_min_similarity
+                if rule == "0" and small:
+                    proposed, component = w.outcome.polished, w.outcome.component_type
+                    w.finish(w.masked, False, "", component)
+                    w.outcome.verify_rule, w.outcome.proposed = rule, proposed
+                    reverted.append(w.item.id)
+            d["reverted"] = reverted
+
+    async def _audit_batch(self, batch: list["_Work"], tone: Tone, glossary: Glossary, trace: Trace) -> None:
         pending = batch
         notes: dict[str, str] = {}
         for attempt in range(self.settings.max_repair + 1):

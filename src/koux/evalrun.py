@@ -31,6 +31,7 @@ class EvalRow:
     seconds: float
     label: str | None = None  # keep | change | None(정답 없음)
     run: int = 0
+    verify_rule: str | None = None
 
 
 @dataclass
@@ -132,7 +133,7 @@ async def run_eval(
 def _score(rep: EvalReport, r: dict, item: CopyItem, o: ItemOutcome, tone: Tone, secs: float, run: int) -> None:
     exp, label = r.get("expected"), _label(r)
     rep.rows.append(EvalRow(item.id, item.text, r.get("component_type", "general"), tone.value, exp, o.polished, o.changed,
-                            o.reason, o.fallback_reason, secs, label, run))
+                            o.reason, o.fallback_reason, secs, label, run, o.verify_rule))
     fb = o.fallback_reason or ""
     if fb:
         rep.unreviewed += 1

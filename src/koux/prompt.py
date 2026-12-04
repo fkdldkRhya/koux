@@ -46,6 +46,26 @@ def _examples_block(glossary: Glossary, items: list[MaskedItem], tone: Tone, max
     return "\n".join(f"- {e.bad} → {e.good} ({e.component or 'general'}: {e.reason})" for e in chosen)
 
 
+def _system(glossary: Glossary) -> str:
+    # 시스템 프롬프트는 요청과 무관하게 고정 → 모델 서버의 프롬프트(KV) 캐시가 재사용된다
+    tone_block = "\n".join(
+        f"- {name} ({t.label}): {t.description}" + (f"\n  예: {' / '.join(t.examples)}" if t.examples else "")
+        for name, t in glossary.tones.items()
+    )
+    return _template("system.md").substitute(tone_block=tone_block, component_block=_component_block(glossary))
+
+
+def build_verify_messages(edits: list[tuple[MaskedItem, str, str]], tone: Tone, glossary: Glossary) -> list[dict]:
+    """고친 문구 재확인: 같은 시스템 프롬프트로 원문·수정안·이유를 보여 주고 원문이 어긴 기준 번호를 묻는다."""
+    review = [{"id": i.id, "component_type": i.component_type.value, "original": i.text, "polished": p, "reason": why,
+               **({"context": i.context} if i.context else {})}
+              for i, p, why in edits]
+    user = _template("verify.md").substitute(
+        tone_label=glossary.tones[tone.value].label, tone_name=tone.value, review_json=json.dumps(review, ensure_ascii=False),
+    )
+    return [{"role": "system", "content": _system(glossary)}, {"role": "user", "content": user}]
+
+
 def build_messages(
     items: list[MaskedItem],
     tone: Tone,
@@ -53,12 +73,7 @@ def build_messages(
     repair_notes: dict[str, str] | None = None,
     max_examples: int = 4,
 ) -> list[dict]:
-    # 시스템 프롬프트는 요청과 무관하게 고정 → 모델 서버의 프롬프트(KV) 캐시가 재사용된다
-    tone_block = "\n".join(
-        f"- {name} ({t.label}): {t.description}" + (f"\n  예: {' / '.join(t.examples)}" if t.examples else "")
-        for name, t in glossary.tones.items()
-    )
-    system = _template("system.md").substitute(tone_block=tone_block, component_block=_component_block(glossary))
+    system = _system(glossary)
     payload = [
         {"id": i.id, "text": i.text, "component_type": i.component_type.value, **({"context": i.context} if i.context else {})}
         for i in items

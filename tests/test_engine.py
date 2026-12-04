@@ -167,3 +167,43 @@ async def test_spacing_only_edit_is_not_a_change(engine_with):  # 띄어쓰기�
     raw = json.dumps({"items": [{"id": "1", "polished": "결제가 끝나면 알려드릴게요.", "reason": "띄어쓰기"}]}, ensure_ascii=False)
     r = await engine_with([raw]).audit([CopyItem(id="1", text="결제가 끝나면 알려 드릴게요.")], Tone.FRIENDLY)
     assert r.issue_count == 0 and r.failed_ids == []
+
+
+def two_edits():
+    return json.dumps({"items": [{"id": "1", "polished": "줄 삭제", "reason": "명사형"}, {"id": "2", "polished": "이메일 주소", "reason": "구체화"}]}, ensure_ascii=False)
+
+
+ITEMS = [CopyItem(id="1", text="이 줄을 뺍니다"), CopyItem(id="2", text="이메일")]
+
+
+async def test_verify_reverts_taste_edits(engine_with, settings):
+    settings.verify = True
+    eng = engine_with([two_edits(), json.dumps({"rules": {"1": 2, "2": 0}})])
+    r = await eng.audit(ITEMS, Tone.FRIENDLY)
+    assert [i.id for i in r.issues] == ["1"] and r.failed_ids == []
+    first, second = eng.adapter.calls
+    assert second[0] == first[0]  # 같은 시스템 프롬프트 → KV 캐시 재사용
+    assert "이메일 주소" in second[-1]["content"] and "<review>" in second[-1]["content"]
+
+
+@pytest.mark.parametrize("verdict", ["not json", AdapterError("down")])
+async def test_verify_failure_keeps_edits(engine_with, settings, verdict):
+    settings.verify = True
+    r = await engine_with([two_edits(), verdict]).audit(ITEMS, Tone.FRIENDLY)
+    assert [i.id for i in r.issues] == ["1", "2"] and r.failed_ids == []
+
+
+async def test_verify_skipped_when_nothing_changed(engine_with, settings):
+    settings.verify = True
+    eng = engine_with([json.dumps({"items": [{"id": "1", "polished": "저장", "reason": ""}]})])
+    await eng.audit([CopyItem(id="1", text="저장")], Tone.FRIENDLY)
+    assert len(eng.adapter.calls) == 1
+
+
+async def test_verify_reverts_only_small_edits(engine_with, settings):  # 큰 수정은 검증이 0이라 해도 유지
+    settings.verify, settings.verify_min_similarity = True, 0.5
+    raw = json.dumps({"items": [{"id": "1", "polished": "줄 삭제", "reason": "r"}, {"id": "2", "polished": "이메일 주소", "reason": "r"}]}, ensure_ascii=False)
+    eng = engine_with([raw, json.dumps({"rules": {"1": 0, "2": 0}})])
+    outs, _ = await eng.run(ITEMS, Tone.FRIENDLY)
+    assert [o.changed for o in outs] == [True, False]
+    assert outs[0].verify_rule == "0" and outs[1].proposed == "이메일 주소"

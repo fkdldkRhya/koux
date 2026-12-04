@@ -112,3 +112,4 @@ def test_eval_batch_options_reach_engine_and_report(runner, monkeypatch, setting
     assert seen == {"batch": 8, "temperature": 0.0, "seed": 3}
     rep = json.loads(out.read_text())
     assert rep["keep_total"] >= 30 and rep["change_total"] >= 30 and "call_p95" in rep and "flips" in rep
+    assert {"id", "label", "text", "polished", "changed", "verify_rule"} <= set(rep["rows"][0])

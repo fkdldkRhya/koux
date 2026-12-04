@@ -146,6 +146,8 @@ def _summary(rep, model: str, batch: int, repeat: int, auto: bool) -> dict:
     d = {"model": model, "batch": batch, "repeat": repeat, "auto": auto, **{k: getattr(rep, k) for k in keys}}
     d["calls"] = len(rep.call_seconds)
     d["wrong"] = sorted({r.id for r in rep.rows if (r.label == "keep" and r.changed) or (r.label == "change" and not r.changed)})
+    d["rows"] = [{"id": r.id, "run": r.run, "label": r.label, "text": r.text, "polished": r.polished, "changed": r.changed,
+                  "verify_rule": r.verify_rule, "fallback": r.fallback_reason} for r in rep.rows]
     return d
 
 

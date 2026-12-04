@@ -42,6 +42,8 @@ class ItemOutcome(BaseModel):
     reason: str = ""
     component_type: str | None = None
     fallback_reason: str | None = None
+    verify_rule: str | None = None  # 검증 패스가 매긴 원문 위반 기준(0 = 문제 없음)
+    proposed: str | None = None  # 검증 패스가 되돌린 수정안
 
 
 class AuditIssue(BaseModel):
