@@ -60,6 +60,30 @@ def effective_tone(cfg: ProjectConfig, default: Tone) -> Tone:
     return default
 
 
+MIN_ENDING_USES = 5
+_ENDING_RULE = {
+    ("question", "soft"): "확인 질문은 '~할까요?'로 끝낸다. '~하시겠습니까?'로 바꾸지 않는다.",
+    ("question", "formal"): "확인 질문은 '~하시겠습니까?'로 끝낸다. '~할까요?'로 바꾸지 않는다.",
+    ("request", "세요"): "요청·안내는 '~하세요'로 끝낸다. '~해 주세요'·'~해 주십시오'로 바꾸지 않는다.",
+    ("request", "주세요"): "요청·안내는 '~해 주세요'로 끝낸다.",
+    ("request", "십시오"): "요청·안내는 '~해 주십시오'로 끝낸다.",
+    ("sentence", "sentence"): "완결된 문장 문구는 명사형(~없음, ~함, ~불가)으로 줄이지 않는다.",
+    ("sentence", "noun"): "세 단어 이상 문구도 명사형(~없음, ~함)으로 짧게 쓴다.",
+}
+
+
+def _ending_guidance(a: dict) -> list[str]:
+    """저장소에서 잰 끝맺음 × 품질이 약하게 따라가기 이상이고 5번 이상 나왔으면 지침으로."""
+    q = a.get("quality") or 0
+    out = []
+    for name, e in (a.get("endings") or {}).items():
+        if not isinstance(e, dict) or (e.get("n") or 0) < MIN_ENDING_USES or (e.get("share") or 0) * q < FOLLOW_WEAK:
+            continue
+        if rule := _ENDING_RULE.get((name, e.get("value"))):
+            out.append(rule)
+    return out
+
+
 def project_overrides(cfg: ProjectConfig) -> dict | None:
     """엔진에 넘길 overrides: 위쪽 glossary 덮어쓰기 + {"project": 용어·금지어·관례}."""
     a = cfg.auto or {}
@@ -79,6 +103,7 @@ def project_overrides(cfg: ProjectConfig) -> dict | None:
         elif f >= FOLLOW_WEAK:
             guidance.append(f"이 프로젝트는 주로 {label}를 쓴다. 관례에 맞는 문구는 말투 때문에 고치지 않는다.")
     if (a.get("strings") or 0) >= MIN_STRINGS and not a.get("insufficient"):
+        guidance += _ending_guidance(a)
         for word, f in (a.get("words") or {}).items():
             if isinstance(f, (int, float)) and f >= FOLLOW_WEAK:
                 guidance.append(f"이 프로젝트는 '{word}'{_ira(word)}는 단어를 쓴다. 같은 뜻의 다른 단어로 바꾸지 않는다.")

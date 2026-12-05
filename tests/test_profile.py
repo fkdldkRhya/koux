@@ -132,3 +132,22 @@ def test_term_pool_drops_lowercase_code_words():
     pool = _term_pool(occ)
     assert "판넬" in pool and "EMMA" in pool
     assert not any(g in pool for g in ("td", "class", "td class"))
+
+
+def test_endings_measured_per_sentence_kind():
+    """저장소마다 끝맺음이 다르다 (emma: 질문 '~할까요?' 89%, 요청 '~하세요' 98%, 세 단어 이상 문구 90%가 문장)."""
+    from koux.profile import endings
+
+    texts = ["저장할까요?"] * 6 + ["삭제하시겠습니까?"] + ["다시 입력하세요."] * 5 + ["확인해 주세요"] \
+        + ["오늘 할 일이 없습니다."] * 9 + ["저장된 보기 없음 상태"] + ["검색 결과 없음"] + ["저장"]
+    e = endings(texts)
+    assert e["question"] == {"value": "soft", "share": round(6 / 7, 2), "n": 7}
+    assert e["request"] == {"value": "세요", "share": round(5 / 6, 2), "n": 6}
+    assert e["sentence"]["value"] == "sentence" and e["sentence"]["n"] == 10  # '저장'(한 단어)은 세지 않음
+    assert endings(["저장"]) == {}
+
+
+async def test_build_profile_has_endings(tmp_path, settings, glossary):
+    r = make_repo(tmp_path, {f"src/P{k}.tsx": jsx(HAEYO[k * 5 : k * 5 + 5]) for k in range(4)})
+    p = await build_profile(r, load_project_config(r), Engine(adapter(), glossary, settings), settings)
+    assert p["endings"]["sentence"] == {"value": "sentence", "share": 1.0, "n": 20}

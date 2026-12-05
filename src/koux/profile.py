@@ -56,6 +56,30 @@ def speech_style(text: str) -> str | None:
     return None
 
 
+_NOUN_END = re.compile(r"(없음|있음|됨|함|불가|필요|완료|실패|중)$")
+_SENT_END = re.compile(r"(다|요|오)$")
+
+
+def endings(texts: list[str]) -> dict:
+    """문장 종류별 끝맺음: 확인 질문(~할까요? / ~하시겠습니까?), 요청(~하세요 / ~해 주세요 / ~해 주십시오),
+    세 단어 이상 문구가 문장으로 끝나는지 명사형으로 끝나는지. 값마다 (가장 많은 값, 비율, 센 수)."""
+    q, r, s = [], [], []
+    for t in texts:
+        e = t.strip().rstrip(" .!…")
+        if e.endswith("?"):
+            q.append("soft" if e.endswith("까요?") else "formal" if e.endswith("습니까?") else None)
+            continue
+        r.append("십시오" if e.endswith("십시오") else "주세요" if e.endswith("주세요") else "세요" if e.endswith("세요") else None)
+        if len(t.split()) >= 3:
+            s.append("noun" if _NOUN_END.search(e) else "sentence" if _SENT_END.search(e) else None)
+    out = {}
+    for name, values in (("question", q), ("request", r), ("sentence", s)):
+        top, share = axis(values)
+        if top:
+            out[name] = {"value": top, "share": round(share, 2), "n": sum(1 for v in values if v)}
+    return out
+
+
 def axis(values: list[str | None]) -> tuple[str | None, float]:
     """(가장 많은 값, 그 비율). 값이 없는 항목은 세지 않는다."""
     c = Counter(v for v in values if v)
@@ -183,6 +207,8 @@ async def build_profile(root: Path, cfg: ProjectConfig, engine, settings: Settin
             words[top] = round(n / total * quality, 2)
     if words:
         prof["words"] = words
+    if ends := endings(texts):
+        prof["endings"] = ends
     prof["term_candidates"] = await _pick_terms(engine, settings, _term_pool(_occurrences(root, cfg)))
     return prof
 

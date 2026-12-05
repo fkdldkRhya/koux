@@ -110,3 +110,18 @@ async def test_verify_keeps_edit_that_replaces_avoided_word(settings, glossary):
     outs, _ = await eng.run([CopyItem(id="1", text="절삭 경로를 확인합니다")], Tone.B2B,
                             overrides={"project": {"avoid": {"절삭": "레이저 커팅"}}})
     assert outs[0].changed and outs[0].polished == "레이저 커팅 경로를 확인합니다"
+
+
+def test_ending_guidance_follows_measured_endings():
+    ends = {"question": {"value": "soft", "share": 0.89, "n": 27}, "request": {"value": "세요", "share": 0.98, "n": 310},
+            "sentence": {"value": "sentence", "share": 0.9, "n": 1300}}
+    g = project_overrides(ProjectConfig(root=Path("."), auto={**auto("b2b", 0.68), "endings": ends}))["project"]["guidance"]
+    text = "\n".join(g)
+    assert "'~할까요?'" in text and "'~하세요'" in text and "명사형" in text
+    # 표본이 적거나(5개 미만) 품질을 곱한 값이 약하면 지침을 내지 않는다
+    few = {"question": {"value": "formal", "share": 1.0, "n": 3}}
+    g = project_overrides(ProjectConfig(root=Path("."), auto={**auto("b2b", 0.68), "endings": few}))["project"].get("guidance", [])
+    assert not any("습니까" in x for x in g)
+    weak = {"request": {"value": "주세요", "share": 0.4, "n": 50}}  # 0.4 × 품질 0.9 < 0.4
+    g = project_overrides(ProjectConfig(root=Path("."), auto={**auto("b2b", 0.68), "endings": weak}))["project"].get("guidance", [])
+    assert not any("주세요" in x for x in g)

@@ -308,6 +308,13 @@ def _print_profile(con, prof: dict, root: Path) -> None:
     t = prof.get("tone")
     if t:
         tbl.add_row("말투", t["value"], f"{t['consistency']:.2f}", f"{t['follow']:.2f}", _stage(t["follow"]))
+    label = {"question": "확인 질문", "request": "요청·안내", "sentence": "긴 문구"}
+    value = {"soft": "~할까요?", "formal": "~하시겠습니까?", "세요": "~하세요", "주세요": "~해 주세요", "십시오": "~해 주십시오",
+             "sentence": "문장", "noun": "명사형"}
+    for name, e in (prof.get("endings") or {}).items():
+        f = e["share"] * prof["quality"]
+        tbl.add_row(label.get(name, name), value.get(e["value"], e["value"]), f"{e['share']:.2f} ({e['n']}개)", f"{f:.2f}",
+                    _stage(f) if e["n"] >= 5 else "[dim]표본 부족[/]")
     for word, f in (prof.get("words") or {}).items():
         tbl.add_row("단어", escape(word), "", f"{f:.2f}", _stage(f))
     con.print(tbl)
