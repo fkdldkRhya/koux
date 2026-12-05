@@ -41,7 +41,13 @@ def test_detect_awkward_hint_wording_preserves_domain():
     h_val = format_hint("찾는 값(쉼표로, 비우면 전체 조회)", ComponentType.API_DOC)
     assert h_val is not None and "검색값" in h_val and "필드" not in h_val
     h_unit = format_hint("보일 단위(공통코드 단위 이름, 코드가 없으면 단위 글자)", ComponentType.API_DOC)
-    assert h_unit is not None and "원본 단위" in h_unit
+    assert h_unit is not None and "원본 단위" in h_unit and "단위 문자열" not in h_unit
+    # '원 단위 글자'처럼 '<단위> 단위 글자' 문맥은 '원본 단위'가 아니라 '~ 단위 문자열'만 안내한다
+    h_won = format_hint("원화 금액(원 단위 글자)", ComponentType.API_DOC)
+    assert h_won is not None and "단위 문자열" in h_won and "원본 단위" not in h_won
+    # '쓰는 곳'(usedFor)은 '입력란' 한쪽만 강요하지 않고 '사용처·적용 위치'를 함께 안내한다
+    h_used = format_hint("쓰는 곳", ComponentType.LABEL)
+    assert h_used is not None and "사용처" in h_used
 
 
 @pytest.mark.parametrize("text,comp", [
@@ -112,6 +118,8 @@ def test_info_dropped_allows_unwrapped_or_paraphrased_meaning(original, good):
     ("입력(예: abc)", "입력"),
     # 범위 한정어('~만') 삭제 방지
     ("보이는 항목만 내보내기", "내보내기"),
+    # 「...」 안 리터럴 오타 방지 (문장 앞부분에 같은 단어가 있어도 괄호 안 변형을 잡아야 함)
+    ("가져오기가 바꾼 것은 「가져오기」", "가져오기가 바꾼 것은 「가저오기」"),
 ])
 def test_info_dropped_catches_real_loss(original, bad):
     assert _info_dropped(original, bad) is not None

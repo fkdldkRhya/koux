@@ -47,6 +47,12 @@ _RULES: list[tuple[str, str, re.Pattern[str], str]] = [
     (
         "always",
         "everyday_for_term",
+        re.compile(r"(?:원|달러|엔|유로|퍼센트|%|mm|cm|m|kg|g|개|장|건|줄|일|월|년|시|분|초)\s+단위\s*글자(?![가-힣])"),
+        "낱자가 아닌 문자열 → '~ 단위 문자열' 검토",
+    ),
+    (
+        "always",
+        "everyday_for_term",
         re.compile(r"단위\s*글자(?![가-힣])"),
         "낱자가 아닌 단위 원문 → '원본 단위' 검토",
     ),
@@ -89,8 +95,14 @@ _RULES: list[tuple[str, str, re.Pattern[str], str]] = [
     (
         "label",
         "ambiguous_adnominal",
-        re.compile(r"(?:적는|쓰는)\s+(?:칸|곳)(?![가-힣])"),
+        re.compile(r"(?:적는\s+(?:칸|곳)|쓰는\s+칸)(?![가-힣])"),
         "구어체 풀이 → '입력란' 또는 '입력 항목' 검토",
+    ),
+    (
+        "label",
+        "ambiguous_adnominal",
+        re.compile(r"쓰는\s+곳(?![가-힣])"),
+        "의미가 모호한 구어체 풀이 → 문맥에 맞게 '사용처·적용 위치' 또는 '입력란' 검토",
     ),
     (
         "label",
@@ -133,16 +145,21 @@ def detect_awkward(text: str, component_type: ComponentType | str = ComponentTyp
 
     matches: list[AwkwardMatch] = []
     seen_tokens: set[str] = set()
+    occupied: list[tuple[int, int]] = []
     for scope, kind, pattern, guidance in _RULES:
         if scope == "api_doc" and not is_api_doc:
             continue
         if scope == "label" and not allow_label:
             continue
         for m in pattern.finditer(text):
+            s, e = m.span()
+            if any(s < oe and e > os for os, oe in occupied):
+                continue
             tok = m.group(0).strip()
             if tok in seen_tokens:
                 continue
             seen_tokens.add(tok)
+            occupied.append((s, e))
             matches.append(AwkwardMatch(token=tok, kind=kind, guidance=guidance))
     return matches
 

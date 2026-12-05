@@ -140,8 +140,10 @@ def _info_dropped(original: str, polished: str) -> str | None:
             if (not inner_stems or len(pol_parens) < len(orig_parens)) and inner_sq not in pol_sq_lower:
                 return paren
 
+    pol_quoted = {_squash(q) for q in _QUOTED.findall(polished)}
     for name in _QUOTED.findall(original):
-        if _squash(name) not in pol_sq:
+        sq = _squash(name)
+        if (pol_quoted and sq not in pol_quoted) or (not pol_quoted and sq not in pol_sq):
             return f"「{name}」"
     if _NEGATION_ORIG.search(original) and not _NEGATION_POL.search(polished):
         return _NEGATION_ORIG.search(original).group().strip()
