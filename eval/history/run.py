@@ -30,7 +30,8 @@ def cls(p, out):
     return "partial" if hit else "other"
 for name in configs:
     cfg = load_project_config(S/"snap")
-    if name in ("B","C"): cfg.auto = prof
+    if name in ("B","B2","C"): cfg.auto = prof
+    if name == "G": cfg.auto = json.load(open(S/"snap-profile-endings.json"))  # B + 저장소 끝맺음
     if name == "C": cfg.avoid = dict(rules)
     if name in ("E","F"): cfg.auto = {**prof, "tone": {**prof["tone"], "value": "formal"}}
     if name in ("D",): cfg.auto = prof
