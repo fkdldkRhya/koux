@@ -23,6 +23,23 @@ def _squash(s: str) -> str:
     return _SPACE.sub("", s)
 
 
+_PAREN = re.compile(r"\([^()]*[가-힣A-Za-z0-9][^()]*\)")
+_QUOTED = re.compile(r"「([^」]+)」")
+_NEGATION = re.compile(r"않|없|못하|못 |아니|불가|금지|말고|(?:^|\s)안\s")
+
+
+def _info_dropped(original: str, polished: str) -> str | None:
+    """수정안이 원문 정보를 지웠으면 그 조각: 괄호 설명 수가 줄거나, 「화면 이름」이 사라지거나, 부정이 통째로 빠짐."""
+    if len(_PAREN.findall(polished)) < len(_PAREN.findall(original)):
+        return _PAREN.findall(original)[-1]
+    for name in _QUOTED.findall(original):
+        if _squash(name) not in _squash(polished):
+            return f"「{name}」"
+    if _NEGATION.search(original) and not _NEGATION.search(polished):
+        return _NEGATION.search(original).group().strip()
+    return None
+
+
 class RecorderLike(Protocol):
     def emit(self, trace: Trace, outcomes: list[ItemOutcome]) -> None: ...
 
@@ -178,7 +195,8 @@ class Engine:
                     if err:
                         w.error = err
                         kind, _, detail = err.partition(": ")
-                        notes[w.item.id] = f"용어 '{detail}'를 바꾸지 말고 그대로 쓰세요." if kind == "term_dropped" else _NOTE[kind]
+                        notes[w.item.id] = (f"용어 '{detail}'를 바꾸지 말고 그대로 쓰세요." if kind == "term_dropped"
+                                            else f"원문의 '{detail}' 정보를 빼지 말고 살려서 고치세요." if kind == "info_dropped" else _NOTE[kind])
                         failed.append(w)
                 d["failed"] = {w.item.id: w.error for w in failed}
             pending = failed
@@ -186,7 +204,7 @@ class Engine:
                 return
         with trace.step("fallback", ids=[w.item.id for w in pending]):
             for w in pending:
-                if (w.error or "").startswith("term_dropped"):  # 용어를 지킬 수정안이 없으면 원문 유지: 검수한 결과다(미검수 아님)
+                if (w.error or "").startswith(("term_dropped", "info_dropped")):  # 용어·정보를 지킬 수정안이 없으면 원문 유지: 검수한 결과다(미검수 아님)
                     w.finish(w.masked, False, "", None)
                 else:
                     w.fallback(w.error or "unknown")
@@ -212,6 +230,8 @@ class Engine:
         for t in terms:  # 원문에 있던 보호 용어가 빠지면 다시 요청 (띄어쓰기·조사 차이는 허용)
             if _squash(t) in _squash(w.masked) and _squash(t) not in _squash(polished):
                 return f"term_dropped: {t}"
+        if lost := _info_dropped(w.masked, polished):
+            return f"info_dropped: {lost}"
         w.finish(polished, True, str(row.get("reason") or ""), component)
         return None
 
