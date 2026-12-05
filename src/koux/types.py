@@ -16,6 +16,7 @@ class ComponentType(StrEnum):
     LABEL = "label"
     TOOLTIP = "tooltip"
     GENERAL = "general"
+    API_DOC = "api_doc"  # OpenAPI/Swagger 요약·파라미터·필드 설명
     AUTO = "auto"  # 훅 경로: 모델이 문맥으로 추론
 
 
@@ -30,6 +31,7 @@ class CopyItem(BaseModel):
     text: str
     component_type: ComponentType = ComponentType.GENERAL
     context: str | None = None
+    identifier: str | None = None  # 키·파라미터·필드·태그 등 구조화 식별자
     file: str | None = None
     line: int | None = None
 

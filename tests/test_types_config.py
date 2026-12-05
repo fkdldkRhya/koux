@@ -22,7 +22,7 @@ def test_copyitem_default_component():
 
 
 def test_component_types():
-    assert len(ComponentType) == 11 and ComponentType.AUTO.value == "auto"
+    assert len(ComponentType) == 12 and ComponentType.AUTO.value == "auto" and ComponentType.API_DOC.value == "api_doc"
     assert {t.value for t in Tone} == {"friendly", "b2b", "formal"}
 
 

@@ -1,0 +1,197 @@
+"""어색한 한국어 조어 탐지, 의미 보존 가드(_info_dropped / do_not_conflate), 식별자·힌트 전달 검증."""
+
+import json
+
+import pytest
+
+from fakes import FakeAdapter
+from koux.engine import Engine, _concept_conflated, _info_dropped
+from koux.naturalness import count_awkward, detect_awkward, format_hint
+from koux.prompt import MaskedItem, build_messages
+from koux.types import ComponentType, CopyItem, Tone
+
+
+def reply(text: str, reason: str = "r") -> str:
+    return json.dumps({"items": [{"id": "1", "polished": text, "reason": reason}]}, ensure_ascii=False)
+
+
+# ── 어색한 한국어 조어 탐지기 ─────────────────────────────────────
+
+
+@pytest.mark.parametrize("text,comp,expected_kinds", [
+    ("담당자 저장(통째로)", ComponentType.API_DOC, {"colloquial_adverb"}),
+    ("담당자 저장(통째로)(B03)", ComponentType.API_DOC, {"colloquial_adverb"}),
+    ("보일 단위(공통코드 단위 이름, 코드가 없으면 단위 글자)", ComponentType.API_DOC, {"ambiguous_adnominal", "everyday_for_term"}),
+    ("찾는 칸(쉼표로, 비우면 통합검색 칸)", ComponentType.API_DOC, {"missing_predicate", "ambiguous_adnominal", "everyday_for_term"}),
+    ("날짜 꼴", ComponentType.API_DOC, {"everyday_for_term"}),
+    ("고를 값", ComponentType.LABEL, {"ambiguous_adnominal"}),
+    ("넣을 값", ComponentType.LABEL, {"ambiguous_adnominal"}),
+    ("십진 글자", ComponentType.API_DOC, {"everyday_for_term"}),
+    ("찾는 값(쉼표로, 비우면 전체 조회)", ComponentType.API_DOC, {"ambiguous_adnominal", "missing_predicate"}),
+])
+def test_detect_awkward_catches_coinages(text, comp, expected_kinds):
+    found = detect_awkward(text, comp)
+    assert expected_kinds <= {m.kind for m in found}
+    hint = format_hint(text, comp)
+    assert hint is not None and "의심 표현 검토:" in hint
+
+
+def test_detect_awkward_hint_wording_preserves_domain():
+    # 찾는 값(query:keywords)은 '필드'가 아니라 '검색값/검색어' 방향을 안내해야 한다
+    h_val = format_hint("찾는 값(쉼표로, 비우면 전체 조회)", ComponentType.API_DOC)
+    assert h_val is not None and "검색값" in h_val and "필드" not in h_val
+    h_unit = format_hint("보일 단위(공통코드 단위 이름, 코드가 없으면 단위 글자)", ComponentType.API_DOC)
+    assert h_unit is not None and "원본 단위" in h_unit
+
+
+@pytest.mark.parametrize("text,comp", [
+    ("적용하지 않고 닫기", ComponentType.BUTTON),
+    ("가져온 사양서의 모델 줄 수", ComponentType.API_DOC),
+    ("끝 수량이 시작 수량보다 커야 합니다.", ComponentType.ERROR),
+    ("아래 칸에 입력하고 「질문하기」를 누르세요.", ComponentType.GENERAL),
+    ("보이는 항목만 내보내기", ComponentType.BUTTON),
+    ("결재 차례", ComponentType.LABEL),
+    ("담당자 목록 전체 교체(B03)", ComponentType.API_DOC),
+    ("표시 단위(공통코드 단위명, 없으면 원본 단위)", ComponentType.API_DOC),
+    ("검색 대상 필드(쉼표로 구분, 비우면 통합검색 기본 필드)", ComponentType.API_DOC),
+    ("파일 찾기", ComponentType.BUTTON),
+    # 리뷰 대조군: 자연스러운 UI 문장·라벨에는 오탐하지 않는다
+    ("찾는 항목이 없습니다.", ComponentType.EMPTY_STATE),
+    ("찾는 항목이 없습니다.", ComponentType.AUTO),
+    ("폴더를 통째로 삭제합니다.", ComponentType.MODAL_BODY),
+    ("영문 글자와 숫자를 조합해 주세요.", ComponentType.GENERAL),
+    ("원본 글자 크기", ComponentType.LABEL),
+    ("검색 칸에 입력하세요.", ComponentType.GENERAL),
+    ("검색 칸에 입력하세요.", ComponentType.AUTO),
+    ("목록에 보일 항목을 선택하세요.", ComponentType.GENERAL),
+    ("고를 항목이 없어요.", ComponentType.EMPTY_STATE),
+    ("금액 칸", ComponentType.LABEL),  # api_doc 전용 규칙은 일반 UI 라벨에 강제하지 않음
+])
+def test_detect_awkward_ignores_natural_korean(text, comp):
+    assert detect_awkward(text, comp) == []
+    assert format_hint(text, comp) is None
+
+
+def test_count_awkward_aggregates_by_kind():
+    counts = count_awkward(["담당자 저장(통째로)", "보일 단위", "적용하지 않고 닫기", "찾는 항목이 없습니다."])
+    assert counts == {"colloquial_adverb": 1, "ambiguous_adnominal": 1}
+
+
+# ── 의미 보존 가드 (_info_dropped & _concept_conflated) ────────────
+
+
+@pytest.mark.parametrize("original,good", [
+    # 괄호를 본문으로 자연스럽게 녹여도 핵심 의미가 살아 있으면 통과
+    ("담당자 저장(통째로)", "담당자 목록 전체 교체"),
+    ("담당자 저장(통째로)", "담당자 일괄 저장"),
+    ("담당자 저장(통째로)(B03)", "담당자 목록 전체 교체(B03)"),
+    ("협의 승인(승인자·시각을 남김)", "승인자와 시각을 남겨 협의 승인"),
+    ("보일 단위(공통코드 단위 이름, 코드가 없으면 단위 글자)", "표시 단위(공통코드 단위명, 미등록 시 원본 단위)"),
+    ("보일 단위(공통코드 단위 이름, 코드가 없으면 단위 글자)", "화면에 표시할 단위입니다. 공통코드 단위 이름을 쓰고 없으면 원본 단위를 표시합니다."),
+    ("찾는 칸(쉼표로, 비우면 통합검색 칸)", "검색 대상 필드(쉼표로 구분, 비우면 통합검색 기본 필드)"),
+    ("찾는 칸(쉼표로, 비우면 통합검색 칸)", "검색 대상 필드(쉼표로 구분, 생략 시 통합 검색)"),
+    ("최대 업로드(3개)", "최대 3개 업로드"),
+    ("보이는 항목만 내보내기", "표시된 항목만 내보내기"),
+])
+def test_info_dropped_allows_unwrapped_or_paraphrased_meaning(original, good):
+    assert _info_dropped(original, good) is None
+
+
+@pytest.mark.parametrize("original,bad", [
+    ("담당자 저장(통째로)", "담당자 저장"),  # 범위 표지 삭제
+    ("담당자 저장(통째로)(B03)", "담당자 목록 전체 교체"),  # 코드 토큰 (B03) 삭제
+    ("협의 승인(승인자·시각을 남김)", "협의 승인"),  # 괄호 내용어 삭제
+    ("보일 단위(공통코드 단위 이름, 코드가 없으면 단위 글자)", "표시 단위"),  # 괄호·조건 삭제
+    ("찾는 칸(쉼표로, 비우면 통합검색 칸)", "검색 대상 필드(쉼표로 구분)"),  # 비우면 기본 동작 조건 삭제
+    ("적용하지 않고 닫기", "변경 내용 저장 후 닫기"),  # 부정 삭제
+    # 짧은 수치·단위·약어·예시 괄호 삭제 방지 (HEAD 대비 회귀 방지)
+    ("최대 업로드(3개)", "최대 업로드"),
+    ("대기 시간(10분)", "대기 시간"),
+    ("금액(원)", "금액"),
+    ("버전(v2)", "버전"),
+    ("입력(예: abc)", "입력"),
+    # 범위 한정어('~만') 삭제 방지
+    ("보이는 항목만 내보내기", "내보내기"),
+])
+def test_info_dropped_catches_real_loss(original, bad):
+    assert _info_dropped(original, bad) is not None
+
+
+def test_concept_conflated_catches_action_swap(glossary):
+    assert _concept_conflated("적용하지 않고 닫기", "저장하지 않고 닫기", glossary.do_not_conflate) == ("적용", "저장")
+    assert _concept_conflated("임시저장", "제출하기", glossary.do_not_conflate) == ("임시저장", "제출")
+    assert _concept_conflated("적용하지 않고 닫기", "적용 없이 닫기", glossary.do_not_conflate) is None
+    assert _concept_conflated("이 작업은 취소될 수 없습니다.", "되돌릴 수 없어요.", glossary.do_not_conflate) is None
+
+
+async def test_engine_repairs_and_keeps_original_on_concept_conflation(settings, glossary):
+    settings.max_repair = 1
+    eng = Engine(FakeAdapter([reply("저장하지 않고 닫기"), reply("저장하지 않고 닫기")]), glossary, settings)
+    outs, _ = await eng.run([CopyItem(id="1", text="적용하지 않고 닫기", component_type=ComponentType.BUTTON)], Tone.B2B)
+    assert not outs[0].changed and outs[0].polished == "적용하지 않고 닫기" and not outs[0].fallback_reason
+    assert "다른 동작인 '저장'" in eng.adapter.calls[1][-1]["content"]
+
+
+async def test_engine_passes_identifier_and_hint_and_protects_awkward_fix_in_verify(settings, glossary):
+    settings.verify, settings.verify_min_similarity = True, 0.0
+    eng = Engine(
+        FakeAdapter([reply("표시 단위(공통코드 단위명, 없으면 원본 단위)", "어색한 조어 수정"), json.dumps({"rules": {"1": 0}})]),
+        glossary,
+        settings,
+    )
+    outs, _ = await eng.run(
+        [CopyItem(id="1", text="보일 단위(공통코드 단위 이름, 코드가 없으면 단위 글자)", component_type=ComponentType.API_DOC, identifier="unitName")],
+        Tone.B2B,
+    )
+    first_user = eng.adapter.calls[0][-1]["content"]
+    assert '"identifier": "unitName"' in first_user
+    assert '"hint": "의심 표현 검토:' in first_user
+    assert "항목 목록 전체 교체" in first_user  # api_doc 예시 선택
+    # 탐지된 조어를 해소한 수정안은 검증 패스가 0을 주더라도 유지된다
+    assert outs[0].changed and outs[0].polished == "표시 단위(공통코드 단위명, 없으면 원본 단위)"
+
+
+def test_prompt_renders_keep_contrast_example(glossary):
+    from koux.glossary import Example, merge_glossary
+
+    g = merge_glossary(glossary, {"examples": [Example(bad="적용하지 않고 닫기", good="적용하지 않고 닫기", reason="자연스러움", component="button").model_dump()]})
+    msgs = build_messages([MaskedItem("1", "저장", ComponentType.BUTTON, None)], Tone.B2B, g, max_examples=6)
+    assert "적용하지 않고 닫기 → (원문 유지)" in msgs[-1]["content"]
+
+
+def test_particle_only_edit_guard_and_conditional_guidance(glossary):
+    from koux.engine import _particle_only_edit
+
+    assert _particle_only_edit("끝 수량이 시작 수량보다 커야 합니다.", "끝 수량은 시작 수량보다 커야 합니다.")
+    assert _particle_only_edit("보험 계약을 해지하시겠습니까?", "보험 계약 해지하시겠습니까?")
+    assert not _particle_only_edit("파일를 저장했어요", "파일을 저장했어요")  # 받침 오류 교정은 허용
+    assert not _particle_only_edit("비밀번호가 변경했습니다", "비밀번호를 변경했습니다")  # 격조사(이/가→을/를) 교정은 허용
+    assert not _particle_only_edit("선택한 항목이 삭제합니다", "선택한 항목을 삭제합니다")  # 격조사 교정은 허용
+    assert not _particle_only_edit("계정이 삭제되었습니다", "계정을 삭제했어요")
+
+    # 일반 UI 배치는 api_doc·hint 안내를 시스템/유저 프롬프트에 넣지 않는다
+    ui_msgs = build_messages([MaskedItem("1", "저장", ComponentType.BUTTON, None)], Tone.B2B, glossary)
+    assert "api_doc" not in ui_msgs[0]["content"] and "추가 안내:" not in ui_msgs[1]["content"]
+    api_msgs = build_messages([MaskedItem("1", "담당자 저장(통째로)", ComponentType.API_DOC, None, "SaveContacts")], Tone.B2B, glossary)
+    assert "api_doc" in api_msgs[1]["content"] and "identifier" in api_msgs[1]["content"]
+
+
+async def test_engine_blocks_hallucinated_code_token(settings, glossary):
+    from koux.engine import _hallucinated_code
+
+    assert _hallucinated_code("품목 목록 저장(한꺼번에)", "품목 목록 전체 교체(B03)") == "(B03)"
+    assert _hallucinated_code("담당자 저장(통째로)(B03)", "담당자 목록 전체 교체(B03)") is None
+
+    settings.max_repair = 1
+    settings.verify = False
+    eng = Engine(
+        FakeAdapter([reply("품목 목록 전체 교체(B03)"), reply("품목 목록 전체 교체")]),
+        glossary,
+        settings,
+    )
+    outs, _ = await eng.run(
+        [CopyItem(id="1", text="품목 목록 저장(한꺼번에)", component_type=ComponentType.API_DOC)],
+        Tone.B2B,
+    )
+    assert "원문에 없는 코드 '(B03)'" in eng.adapter.calls[1][-1]["content"]
+    assert outs[0].changed and outs[0].polished == "품목 목록 전체 교체"

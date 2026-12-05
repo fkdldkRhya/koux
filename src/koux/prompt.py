@@ -15,6 +15,8 @@ class MaskedItem:
     text: str  # 자리표시자로 마스킹된 문구
     component_type: ComponentType
     context: str | None
+    identifier: str | None = None
+    hint: str | None = None
 
 
 def _template(name: str) -> Template:
@@ -31,19 +33,26 @@ def _component_block(glossary: Glossary) -> str:
 
 def _examples_block(glossary: Glossary, items: list[MaskedItem], tone: Tone, max_examples: int) -> str:
     wanted = {i.component_type.value for i in items}
+    if any(i.hint for i in items):
+        wanted.add(ComponentType.API_DOC.value)
     auto = ComponentType.AUTO.value in wanted
     usable = [e for e in glossary.examples if e.tone in (None, tone.value)]
 
     def score(e) -> int:
         s = 0
-        if e.component and (auto or e.component in wanted):
+        if e.component and (e.component in wanted or (auto and e.component != ComponentType.API_DOC.value)):
             s += 2
         if e.tone == tone.value:
             s += 1
         return -s
 
     chosen = sorted(usable, key=score)[:max_examples]
-    return "\n".join(f"- {e.bad} → {e.good} ({e.component or 'general'}: {e.reason})" for e in chosen)
+    return "\n".join(
+        f"- {e.bad} → (원문 유지) ({e.component or 'general'}: {e.reason})"
+        if e.bad == e.good
+        else f"- {e.bad} → {e.good} ({e.component or 'general'}: {e.reason})"
+        for e in chosen
+    )
 
 
 def _system(glossary: Glossary) -> str:
@@ -73,13 +82,31 @@ def _project_block(glossary: Glossary) -> str:
 
 def build_verify_messages(edits: list[tuple[MaskedItem, str, str]], tone: Tone, glossary: Glossary) -> list[dict]:
     """고친 문구 재확인: 같은 시스템 프롬프트로 원문·수정안·이유를 보여 주고 원문이 어긴 기준 번호를 묻는다."""
-    review = [{"id": i.id, "component_type": i.component_type.value, "original": i.text, "polished": p, "reason": why,
-               **({"context": i.context} if i.context else {})}
-              for i, p, why in edits]
+    review = [
+        {
+            "id": i.id, "component_type": i.component_type.value, "original": i.text, "polished": p, "reason": why,
+            **({"identifier": i.identifier} if i.identifier else {}),
+            **({"context": i.context} if i.context else {}),
+        }
+        for i, p, why in edits
+    ]
     user = _template("verify.md").substitute(
         tone_label=glossary.tones[tone.value].label, tone_name=tone.value, review_json=json.dumps(review, ensure_ascii=False),
     )
     return [{"role": "system", "content": _system(glossary)}, {"role": "user", "content": user}]
+
+
+def _extra_guidance_block(glossary: Glossary, items: list[MaskedItem]) -> str:
+    """api_doc·hint·identifier가 배치에 있을 때만 사용자 메시지에 짧은 안내를 덧붙인다(일반 UI 호출에는 영향 없음)."""
+    lines: list[str] = []
+    if glossary.api_doc and any(i.component_type == ComponentType.API_DOC for i in items):
+        c = glossary.api_doc
+        lines.append(f"- api_doc: {c.description}\n  좋은 예: {' / '.join(c.good)}\n  나쁜 예: {' / '.join(c.bad)}")
+    if any(i.hint for i in items):
+        lines.append("- 항목에 hint가 있으면 지적된 어색한 조어·풀이를 정착된 표현으로 고치세요. 단 원문에 있는 괄호 코드·조건·핵심 정보·동작 구분은 보존하고, 원문에 없는 코드는 절대 덧붙이지 마세요.")
+    if any(i.identifier for i in items):
+        lines.append("- 항목에 identifier가 있으면 그 식별자가 가리키는 실제 대상을 유지하세요.")
+    return ("추가 안내:\n" + "\n".join(lines) + "\n\n") if lines else ""
 
 
 def build_messages(
@@ -91,7 +118,12 @@ def build_messages(
 ) -> list[dict]:
     system = _system(glossary)
     payload = [
-        {"id": i.id, "text": i.text, "component_type": i.component_type.value, **({"context": i.context} if i.context else {})}
+        {
+            "id": i.id, "text": i.text, "component_type": i.component_type.value,
+            **({"identifier": i.identifier} if i.identifier else {}),
+            **({"context": i.context} if i.context else {}),
+            **({"hint": i.hint} if i.hint else {}),
+        }
         for i in items
     ]
     repair = ""
@@ -103,4 +135,4 @@ def build_messages(
         examples_block=_examples_block(glossary, items, tone, max_examples),
         repair_block=repair, items_json=json.dumps(payload, ensure_ascii=False),
     )
-    return [{"role": "system", "content": system}, {"role": "user", "content": _project_block(glossary) + user}]
+    return [{"role": "system", "content": system}, {"role": "user", "content": _project_block(glossary) + _extra_guidance_block(glossary, items) + user}]

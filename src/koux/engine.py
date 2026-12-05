@@ -9,6 +9,7 @@ from koux.adapters.base import AdapterError, ModelAdapter
 from koux.config import Settings
 from koux.glossary import Glossary, merge_glossary
 from koux.jsonparse import extract_json
+from koux.naturalness import detect_awkward, format_hint
 from koux.placeholders import placeholder_multiset, protect, restore
 from koux.prompt import MaskedItem, build_messages, build_verify_messages
 from koux.trace import Trace
@@ -23,20 +24,159 @@ def _squash(s: str) -> str:
     return _SPACE.sub("", s)
 
 
-_PAREN = re.compile(r"\([^()]*[가-힣A-Za-z0-9][^()]*\)")
+_JOSA_BATCHIM = {"이": True, "을": True, "은": True, "가": False, "를": False, "는": False}
+_TOPIC_SUBJ = frozenset({"이", "가", "은", "는"})
+
+
+def _strip_valid_josa(word: str) -> tuple[str, str | None, bool]:
+    """끝 조사(이/가/은/는/을/를)를 떼고 (어간, 조사, 원문 받침 호응 여부)를 돌려준다."""
+    if len(word) >= 3 and word[-1] in _JOSA_BATCHIM and "가" <= word[-2] <= "힣":
+        has_batchim = (ord(word[-2]) - 0xAC00) % 28 != 0
+        return word[:-1], word[-1], (has_batchim == _JOSA_BATCHIM[word[-1]])
+    return word, None, True
+
+
+def _particle_only_edit(original: str, polished: str) -> bool:
+    """받침이 이미 맞는 조사(이/가↔은/는 취향 교체 또는 조사 생략·추가)만 바꾼 수정인지.
+
+    이/가↔을/를 같은 격 변경은 문법 교정이므로 억제하지 않는다.
+    """
+    a, b = original.split(), polished.split()
+    if len(a) != len(b) or not a:
+        return False
+    diff = 0
+    for wa, wb in zip(a, b):
+        if wa == wb:
+            continue
+        diff += 1
+        sa, ja, ok_a = _strip_valid_josa(wa)
+        sb, jb, _ = _strip_valid_josa(wb)
+        if not ok_a:  # 원문 받침 호응이 틀렸으면 정당한 교정이다
+            return False
+        if sa == wb or wa == sb:  # 조사 생략·추가
+            continue
+        if sa == sb and ja in _TOPIC_SUBJ and jb in _TOPIC_SUBJ:  # 이/가 ↔ 은/는 취향 교체만 억제
+            continue
+        return False
+    return diff > 0
+
+
+_PAREN = re.compile(r"\(([^()]*[가-힣A-Za-z0-9][^()]*)\)")
 _QUOTED = re.compile(r"「([^」]+)」")
-_NEGATION = re.compile(r"않|없|못하|못 |아니|불가|금지|말고|(?:^|\s)안\s")
+_NEGATION_ORIG = re.compile(r"않|없|못하|못 |아니|불가|금지|말고|(?:^|\s)안\s")
+_NEGATION_POL = re.compile(r"않|없|못하|못 |아니|불가|금지|말고|(?:^|\s)안\s|미등록|미입력|미포함|제외")
+_CODE_TOKEN = re.compile(r"(?<![A-Za-z0-9])(?:[A-Z]{1,4}\d[A-Z0-9_-]*|\d+[A-Za-z]+|[A-Z]{2,}[A-Z0-9_-]*)(?![A-Za-z0-9])")
+_KO_WORD = re.compile(r"[가-힣]{2,}")
+_KO_PARTICLE = re.compile(r"(?:으로|에서|에게|까지|부터|이나|이랑|으면|면|을|를|이|가|은|는|에|의|로|와|과|도|만)$")
+_SCOPE_PAREN = re.compile(r"^(?:통째로|한꺼번에|전체|일괄|모두)$")
+_SCOPE_MARKER = re.compile(r"전체|일괄|통째|모두|교체|덮어|갱신|한\s*번에")
+_COND_ORIG = re.compile(r"비우면|비워\s*두면|코드가\s*없으면|값이\s*없으면|없으면|생략\s*시|미등록\s*시")
+_COND_POL = re.compile(r"없|비우|비워|빈\s|생략|미등록|미입력|기본|아니면|않으면|경우")
+_LIMITER_ONLY = re.compile(r"([가-힣]{2,}만)(?=\s|$|[,.!?])")
+_LIMITER_POL = re.compile(r"만(?=\s|$|[,.!?])|전용|한정|국한|뿐")
+_LIMITER_STOP = frozenset({"하지만", "그러나", "다만", "그만", "얼마만", "조금만", "잠시만", "천만", "백만", "십만"})
+_PAREN_STOP = frozenset({"있음", "없음", "없으면", "있으면", "글자", "칸", "경우", "사용", "그대로", "표시"})
+_SYNONYMS: dict[str, tuple[str, ...]] = {
+    "이름": ("이름", "명", "라벨", "명칭"),
+    "시각": ("시각", "시간", "일시"),
+    "쉼표": ("쉼표", "콤마", ","),
+    "비우": ("비우", "비워", "생략", "빈"),
+    "통합검색": ("통합검색", "전체필드", "전체검색"),
+}
+
+
+def _ko_stems(text: str) -> set[str]:
+    out: set[str] = set()
+    for w in _KO_WORD.findall(text):
+        stem = _KO_PARTICLE.sub("", w)
+        out.add(stem if len(stem) >= 2 else w)
+    return out
+
+
+def _stem_present(stem: str, squashed_polished: str) -> bool:
+    for cand in _SYNONYMS.get(stem, (stem,)):
+        if cand in squashed_polished:
+            return True
+    return False
 
 
 def _info_dropped(original: str, polished: str) -> str | None:
-    """수정안이 원문 정보를 지웠으면 그 조각: 괄호 설명 수가 줄거나, 「화면 이름」이 사라지거나, 부정이 통째로 빠짐."""
-    if len(_PAREN.findall(polished)) < len(_PAREN.findall(original)):
-        return _PAREN.findall(original)[-1]
+    """수정안이 원문 핵심 정보를 지웠으면 그 조각을 돌려준다.
+
+    괄호 안 코드 토큰·범위 표지·내용어·짧은 수치/단위 괄호, 「화면 이름」,
+    부정, 대체 조건, 범위 한정어('~만') 보존을 함께 확인한다.
+    """
+    pol_sq = _squash(polished)
+    pol_sq_lower = pol_sq.lower()
+    main_text = _PAREN.sub(" ", original)
+    main_stems = _ko_stems(main_text)
+    main_codes = {c.upper() for c in _CODE_TOKEN.findall(main_text)}
+    orig_parens = _PAREN.findall(original)
+    pol_parens = _PAREN.findall(polished)
+
+    for m in _PAREN.finditer(original):
+        inner = m.group(1).strip()
+        paren = m.group(0)
+        # 1) 괄호 안 식별 코드((B03), (CSV) 등) 보존
+        codes = _CODE_TOKEN.findall(inner)
+        for code in codes:
+            if code.upper() not in main_codes and code.upper() not in pol_sq.upper():
+                return paren
+        # 2) 범위/일괄 부사 괄호((통째로), (전체) 등)는 본문에 전체·일괄·교체 표지로 녹이면 통과
+        if _SCOPE_PAREN.match(inner):
+            if not _SCOPE_MARKER.search(polished):
+                return paren
+            continue
+        # 3) 설명 괄호: 본문에 없던 고유 내용어 절반 이상이 살아 있어야 한다
+        inner_stems = _ko_stems(inner)
+        extra = {s for s in (inner_stems - main_stems) if s not in _PAREN_STOP}
+        if extra:
+            kept = sum(1 for s in extra if _stem_present(s, pol_sq))
+            if kept < max(1, (len(extra) + 1) // 2):
+                return paren
+        elif not codes:
+            # 숫자·단위·약어·짧은 예시((3개), (10분), (원), (v2), (예: abc))처럼 어간이 안 뽑히는 괄호 보호
+            inner_sq = _squash(inner).lower()
+            if (not inner_stems or len(pol_parens) < len(orig_parens)) and inner_sq not in pol_sq_lower:
+                return paren
+
     for name in _QUOTED.findall(original):
-        if _squash(name) not in _squash(polished):
+        if _squash(name) not in pol_sq:
             return f"「{name}」"
-    if _NEGATION.search(original) and not _NEGATION.search(polished):
-        return _NEGATION.search(original).group().strip()
+    if _NEGATION_ORIG.search(original) and not _NEGATION_POL.search(polished):
+        return _NEGATION_ORIG.search(original).group().strip()
+    if m := _COND_ORIG.search(original):
+        if not _COND_POL.search(polished):
+            return m.group().strip()
+    for m in _LIMITER_ONLY.finditer(original):
+        tok = m.group(1)
+        if tok not in _LIMITER_STOP and not _LIMITER_POL.search(polished):
+            return tok
+    return None
+
+
+def _concept_conflated(original: str, polished: str, pairs: list[list[str]]) -> tuple[str, str] | None:
+    """혼동 금지 개념 쌍(예: 적용↔저장)을 서로 바꿔치기했는지 검사한다."""
+    orig_sq, pol_sq = _squash(original), _squash(polished)
+    for pair in pairs:
+        if len(pair) != 2:
+            continue
+        a, b = pair[0], pair[1]
+        a_sq, b_sq = _squash(a), _squash(b)
+        if a_sq in orig_sq and b_sq not in orig_sq and a_sq not in pol_sq and b_sq in pol_sq:
+            return a, b
+        if b_sq in orig_sq and a_sq not in orig_sq and b_sq not in pol_sq and a_sq in pol_sq:
+            return b, a
+    return None
+
+
+def _hallucinated_code(original: str, polished: str) -> str | None:
+    """원문에 없던 괄호 코드 토큰((B03) 등)을 수정안이 임의로 덧붙였는지 검사한다."""
+    orig_upper = _squash(original).upper()
+    for m in _PAREN.finditer(polished):
+        for code in _CODE_TOKEN.findall(m.group(1)):
+            if code.upper() not in orig_upper:
+                return m.group(0)
     return None
 
 
@@ -127,7 +267,14 @@ class Engine:
         changed = [w for w in batch if w.outcome and w.outcome.changed]
         if not changed:
             return
-        edits = [(MaskedItem(w.item.id, w.masked, w.item.component_type, w.item.context), protect(w.outcome.polished.strip())[0], w.outcome.reason or "") for w in changed]
+        edits = [
+            (
+                MaskedItem(w.item.id, w.masked, w.item.component_type, w.item.context, w.item.identifier),
+                protect(w.outcome.polished.strip())[0],
+                w.outcome.reason or "",
+            )
+            for w in changed
+        ]
         messages = build_verify_messages(edits, tone, glossary)
         try:
             async with self._sem:
@@ -144,10 +291,13 @@ class Engine:
             for w in changed:
                 rule = rules.get(w.item.id)
                 w.outcome.verify_rule = rule
-                small = SequenceMatcher(None, w.item.text, w.outcome.polished).ratio() >= self.settings.verify_min_similarity
+                # 원문과 유사도가 높은 작은 취향 수정(rule==0)만 안전하게 되돌린다(큰 재작성 오복구 방지).
+                similar_enough = SequenceMatcher(None, w.item.text, w.outcome.polished).ratio() >= self.settings.verify_min_similarity
                 avoid = glossary.project.avoid if glossary.project else {}
                 fixes_avoid = any(bad in w.item.text and bad not in w.outcome.polished for bad in avoid)  # 금지어 교체는 고칠 이유
-                if rule == "0" and small and not fixes_avoid:
+                orig_awk = detect_awkward(w.item.text, w.item.component_type)
+                fixes_awkward = bool(orig_awk) and len(detect_awkward(w.outcome.polished, w.item.component_type)) < len(orig_awk)
+                if rule == "0" and similar_enough and not fixes_avoid and not fixes_awkward:
                     proposed, component = w.outcome.polished, w.outcome.component_type
                     w.finish(w.masked, False, "", component)
                     w.outcome.verify_rule, w.outcome.proposed = rule, proposed
@@ -160,7 +310,13 @@ class Engine:
         for attempt in range(self.settings.max_repair + 1):
             if attempt > 0:
                 trace.add("repair", attempt=attempt, ids=[w.item.id for w in pending], notes=dict(notes))
-            masked = [MaskedItem(w.item.id, w.masked, w.item.component_type, w.item.context) for w in pending]
+            masked = [
+                MaskedItem(
+                    w.item.id, w.masked, w.item.component_type, w.item.context,
+                    w.item.identifier, format_hint(w.masked, w.item.component_type),
+                )
+                for w in pending
+            ]
             with trace.step("assemble") as d:
                 messages = build_messages(masked, tone, glossary, notes or None)
                 d["messages"] = messages
@@ -190,13 +346,23 @@ class Engine:
             with trace.step("validate") as d:
                 notes, failed = {}, []
                 terms = glossary.project.terms if glossary.project else []
+                conflate = glossary.do_not_conflate
                 for w in pending:
-                    err = self._validate(w, by_id, terms)
+                    err = self._validate(w, by_id, terms, conflate)
                     if err:
                         w.error = err
                         kind, _, detail = err.partition(": ")
-                        notes[w.item.id] = (f"용어 '{detail}'를 바꾸지 말고 그대로 쓰세요." if kind == "term_dropped"
-                                            else f"원문의 '{detail}' 정보를 빼지 말고 살려서 고치세요." if kind == "info_dropped" else _NOTE[kind])
+                        if kind == "term_dropped":
+                            notes[w.item.id] = f"용어 '{detail}'를 바꾸지 말고 그대로 쓰세요."
+                        elif kind == "info_dropped":
+                            notes[w.item.id] = f"원문의 '{detail}' 정보를 빼지 말고 살려서 고치세요."
+                        elif kind == "concept_conflated":
+                            src_term, _, dst_term = detail.partition("->")
+                            notes[w.item.id] = f"원문의 '{src_term}'을(를) 다른 동작인 '{dst_term}'(으)로 바꾸지 마세요."
+                        elif kind == "code_added":
+                            notes[w.item.id] = f"원문에 없는 코드 '{detail}'를 덧붙이지 마세요."
+                        else:
+                            notes[w.item.id] = _NOTE[kind]
                         failed.append(w)
                 d["failed"] = {w.item.id: w.error for w in failed}
             pending = failed
@@ -204,13 +370,15 @@ class Engine:
                 return
         with trace.step("fallback", ids=[w.item.id for w in pending]):
             for w in pending:
-                if (w.error or "").startswith(("term_dropped", "info_dropped")):  # 용어·정보를 지킬 수정안이 없으면 원문 유지: 검수한 결과다(미검수 아님)
+                if (w.error or "").startswith(("term_dropped", "info_dropped", "concept_conflated", "code_added")):  # 용어·정보·동작을 지킬 수정안이 없으면 원문 유지: 검수한 결과다(미검수 아님)
                     w.finish(w.masked, False, "", None)
                 else:
                     w.fallback(w.error or "unknown")
 
     @staticmethod
-    def _validate(w: "_Work", by_id: dict | None, terms: list[str] = ()) -> str | None:
+    def _validate(
+        w: "_Work", by_id: dict | None, terms: list[str] = (), do_not_conflate: list[list[str]] = ()
+    ) -> str | None:
         if by_id is None:
             return "bad_json"
         row = by_id.get(w.item.id)
@@ -219,8 +387,8 @@ class Engine:
         polished = str(row.get("polished") or "").strip()
         component = row.get("component_type")
         # changed는 출력에서 빠졌다: 있으면 존중하고(false = 그대로), 없으면 polished가 원문과 다른지로 판단
-        # 띄어쓰기만 다른 수정은 고칠 이유(번역투·컴포넌트·톤·모호함)가 아니다 → 그대로
-        if row.get("changed") is False or _squash(polished) == _squash(w.masked):
+        # 띄어쓰기·받침이 맞는 조사만 바꾼 수정은 고칠 이유(번역투·컴포넌트·톤·모호함)가 아니다 → 그대로
+        if row.get("changed") is False or _squash(polished) == _squash(w.masked) or _particle_only_edit(w.masked, polished):
             w.finish(w.masked, False, "", component)
             return None
         if not polished:
@@ -230,6 +398,10 @@ class Engine:
         for t in terms:  # 원문에 있던 보호 용어가 빠지면 다시 요청 (띄어쓰기·조사 차이는 허용)
             if _squash(t) in _squash(w.masked) and _squash(t) not in _squash(polished):
                 return f"term_dropped: {t}"
+        if pair := _concept_conflated(w.masked, polished, do_not_conflate):
+            return f"concept_conflated: {pair[0]}->{pair[1]}"
+        if added := _hallucinated_code(w.masked, polished):
+            return f"code_added: {added}"
         if lost := _info_dropped(w.masked, polished):
             return f"info_dropped: {lost}"
         w.finish(polished, True, str(row.get("reason") or ""), component)

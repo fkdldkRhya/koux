@@ -39,14 +39,16 @@ class ProjectRules(BaseModel):
 class Glossary(BaseModel):
     tones: dict[str, ToneDef]
     components: dict[str, ComponentDef]
+    api_doc: ComponentDef | None = None
     examples: list[Example] = []
+    do_not_conflate: list[list[str]] = []  # 서로 바꾸면 뜻이 왜곡되는 동작·개념 쌍 (예: ["적용", "저장"])
     project: ProjectRules | None = None
 
 
 def _deep_merge(base: dict, over: dict) -> dict:
     out = dict(base)
     for k, v in over.items():
-        if k == "examples" and isinstance(v, list):
+        if k in ("examples", "do_not_conflate") and isinstance(v, list):
             out[k] = list(out.get(k, [])) + v
         elif isinstance(v, dict) and isinstance(out.get(k), dict):
             out[k] = _deep_merge(out[k], v)

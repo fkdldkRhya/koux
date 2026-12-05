@@ -26,7 +26,7 @@ def leaked(name: str) -> list[str]:
     return [r["id"] for r in rows(name) if r["text"] in corpus]
 
 
-@pytest.mark.parametrize("name", ["holdout.jsonl", "final.jsonl", "final2.jsonl", "final3.jsonl"])
+@pytest.mark.parametrize("name", ["holdout.jsonl", "final.jsonl", "final2.jsonl", "final3.jsonl", "naturalness.jsonl"])
 def test_eval_sets_have_no_prompt_leak(name):
     assert leaked(name) == []
 
@@ -41,6 +41,6 @@ def test_eval_set_size(name, label):
     assert sum(r["label"] == label for r in rows(name)) >= 30
 
 
-@pytest.mark.parametrize("name", ["holdout.jsonl", "final.jsonl", "final2.jsonl", "final3.jsonl"])
+@pytest.mark.parametrize("name", ["holdout.jsonl", "final.jsonl", "final2.jsonl", "final3.jsonl", "naturalness.jsonl"])
 def test_keep_rows_expect_original(name):
     assert all(r.get("expected") == r["text"] for r in rows(name) if r["label"] == "keep")

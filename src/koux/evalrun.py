@@ -110,7 +110,7 @@ async def run_eval(
             for k in range(0, len(rs), max(1, batch)):
                 chunk = rs[k : k + max(1, batch)]
                 items = [
-                    CopyItem(id=str(r["id"]), text=r["text"], context=r.get("context"),
+                    CopyItem(id=str(r["id"]), text=r["text"], context=r.get("context"), identifier=r.get("identifier"),
                              component_type=ComponentType.AUTO if auto_component else ComponentType(r.get("component_type", "general")))
                     for r in chunk
                 ]

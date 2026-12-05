@@ -4,7 +4,8 @@ from koux.types import ComponentType
 
 def test_default_has_all_components_and_tones():
     g = load_glossary()
-    assert set(g.components) == {c.value for c in ComponentType if c != ComponentType.AUTO}
+    assert set(g.components) == {c.value for c in ComponentType if c not in (ComponentType.AUTO, ComponentType.API_DOC)}
+    assert g.api_doc is not None and len(g.api_doc.good) >= 3 and len(g.api_doc.bad) >= 3
     assert set(g.tones) == {"friendly", "b2b", "formal"}
     assert len(g.examples) >= 15
     assert all(len(c.good) >= 3 and len(c.bad) >= 3 for c in g.components.values())

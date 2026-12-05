@@ -23,7 +23,17 @@ _EXPR_RE = re.compile(JSX_EXPR)
 _QUOTED = re.compile(r"\"[^\"\n]*\"|'[^'\n]*'|`[^`]*`")
 _NO_JSX = {".ts", ".mts", ".cts"}  # TypeScript는 .ts에 JSX를 허용하지 않는다: 여기서 '>' 뒤 글자는 타입·주석이다
 _GENERATED_NAME = re.compile(r"\.(gen|generated)\.[^.]+$")
+_TYPE_DEF_NAME = re.compile(r"\.d\.[cm]?ts$", re.I)
+_API_DOC_NAME = re.compile(r"(?:^|[-_.])(?:openapi|swagger)(?:[-_.][^.]*)?\.(?:json|ya?ml|[cm]?[jt]s)$", re.I)
 _GENERATED_HEAD = re.compile(r"auto-?generated|@generated|do not (edit|make direct changes)", re.I)
+_OPENAPI_JSON_HEAD = re.compile(r'"(?:openapi|swagger)"\s*:\s*"', re.I)
+_API_DECORATOR = re.compile(r"@Api[A-Z]\w*\s*\(")
+_LINE_COMMENT_BEFORE = re.compile(r"(?:^|[ \t;{}(),])//")
+_JSX_PROP_BEFORE = re.compile(r"([A-Za-z][\w-]*)\s*=\s*(?:\{\s*)?$")
+_OBJ_KEY_BEFORE = re.compile(r"""(?:^|[{,\n])\s*["']?([A-Za-z_][\w.-]{1,40})["']?\s*:\s*$""")
+_HELPER_ARG_BEFORE = re.compile(r"""\b(?:q|param|query|field|prop|col|column|op)\s*\(\s*["']([A-Za-z_][\w.-]{1,40})["']\s*,[^)\n]{0,80}$""")
+_JSX_OPEN_TAG = re.compile(r"<([A-Za-z][\w.:-]*)(?:\s[^<>]*)?>$", re.S)
+_GENERIC_KEYS = frozenset({"description", "summary", "text", "message", "title", "label", "placeholder", "content", "body"})
 Kind = Literal["jsx_text", "string", "template", "json_value"]
 
 
@@ -33,6 +43,8 @@ class Found:
     line: int
     context: str
     kind: Kind
+    identifier: str | None = None
+    component_type: str = "auto"
 
 
 def _rel(path: Path, root: Path) -> str:
@@ -66,16 +78,31 @@ def _is_ko_json(path: Path, root: Path | None) -> bool:
     return any(_KO_LOCALE.match(p) for p in _rel_parts(path, root))
 
 
+def is_api_doc_file(path: Path) -> bool:
+    """OpenAPI/Swagger 정의 파일인지 (예: openapi.json, models-openapi.ts, foo-swagger-v2.ts)."""
+    return bool(_API_DOC_NAME.search(Path(path).name))
+
+
+def is_explicitly_included(path: Path, cfg: ProjectConfig) -> bool:
+    """프로젝트 설정의 include 패턴에 명시적으로 매치되는지."""
+    if not cfg.include:
+        return False
+    rel = _rel(Path(path), cfg.root)
+    return any(_glob(rel, pat) for pat in cfg.include)
+
+
 def is_target(path: Path, cfg: ProjectConfig) -> bool:
     path = Path(path)
     parts = _rel_parts(path, cfg.root)
     if any(p in SKIP_DIRS or p in ("generated", "__generated__") for p in parts) or _GENERATED_NAME.search(path.name):
-        return False  # 생성된 코드(OpenAPI 타입 등)의 한글은 주석·스키마 설명이다
+        return False  # 생성된 코드·빌드 산출물은 제외
     rel = _rel(path, cfg.root)
     if any(_glob(rel, pat) for pat in cfg.exclude):
         return False
     if any(_glob(rel, pat) for pat in cfg.include):
         return True
+    if _TYPE_DEF_NAME.search(path.name) or is_api_doc_file(path):
+        return False  # 타입 선언(.d.ts)·OpenAPI/Swagger 문서는 기본 화면 문구 검수에서 제외 (include로 opt-in 가능)
     return path.suffix in CODE_SUFFIXES or _is_ko_json(path, cfg.root)
 
 
@@ -217,22 +244,99 @@ def _scan_code(src: str, jsx: bool = True) -> list[tuple[str, int, Kind]]:
     return out
 
 
-def _scan_json(src: str) -> list[tuple[str, int, Kind]] | None:
+def _api_decorator_spans(src: str) -> list[tuple[int, int]]:
+    """@ApiOperation(...), @ApiProperty(...) 같은 OpenAPI/Swagger 데코레이터 호출 범위를 찾는다."""
+    spans: list[tuple[int, int]] = []
+    n = len(src)
+    for m in _API_DECORATOR.finditer(src):
+        # 주석 줄 안에 있는 @Api...는 무시 (URL의 http://는 주석이 아니다)
+        ls = src.rfind("\n", 0, m.start()) + 1
+        if _LINE_COMMENT_BEFORE.search(src[ls : m.start()]):
+            continue
+        i = m.end()
+        depth = 1
+        while i < n and depth > 0:
+            c = src[i]
+            two = src[i : i + 2]
+            if two == "//":
+                j = src.find("\n", i)
+                i = n if j < 0 else j + 1
+                continue
+            if two == "/*":
+                j = src.find("*/", i + 2)
+                i = n if j < 0 else j + 2
+                continue
+            if c in "\"'":
+                i += 1
+                while i < n and src[i] != c and src[i] != "\n":
+                    i += 2 if src[i] == "\\" else 1
+                i += 1
+                continue
+            if c == "`":
+                i += 1
+                tdepth = 0
+                while i < n:
+                    if src[i] == "\\":
+                        i += 2
+                        continue
+                    if src.startswith("${", i):
+                        tdepth += 1
+                        i += 2
+                        continue
+                    if src[i] == "}" and tdepth:
+                        tdepth -= 1
+                    elif src[i] == "`" and not tdepth:
+                        i += 1
+                        break
+                    i += 1
+                continue
+            if c == "(":
+                depth += 1
+            elif c == ")":
+                depth -= 1
+            i += 1
+        spans.append((m.start(), i))
+    return spans
+
+
+def _infer_code_identifier(src: str, off: int, kind: Kind) -> str | None:
+    """문자열 바로 앞의 키·속성·헬퍼 첫 인자·JSX 태그 이름을 구조화 식별자로 뽑는다."""
+    if kind == "jsx_text":
+        gt = src.rfind(">", max(0, off - 60), off)
+        if gt >= 0 and not src[gt + 1 : off].strip():
+            lt = src.rfind("<", max(0, gt - 300), gt)
+            if lt >= 0:
+                m = _JSX_OPEN_TAG.match(src, lt, gt + 1)
+                if m:
+                    return m.group(1)
+        return None
+    qpos = max(0, off - 1)
+    before = src[max(0, qpos - 140) : qpos]
+    for pat in (_HELPER_ARG_BEFORE, _JSX_PROP_BEFORE):
+        if m := pat.search(before):
+            return m.group(1)
+    if m := _OBJ_KEY_BEFORE.search(before):
+        key = m.group(1)
+        return None if key.lower() in _GENERIC_KEYS else key
+    return None
+
+
+def _scan_json(src: str) -> list[tuple[str, int, Kind, str | None]] | None:
     try:
         data = json.loads(src)
     except ValueError:
         return None
-    out: list[tuple[str, int, Kind]] = []
+    out: list[tuple[str, int, Kind, str | None]] = []
     cursor = 0
 
-    def walk(v) -> None:
+    def walk(v, keys: list[str], parent: dict | None = None) -> None:
         nonlocal cursor
         if isinstance(v, dict):
-            for x in v.values():
-                walk(x)
+            for k, x in v.items():
+                walk(x, [*keys, k], v)
         elif isinstance(v, list):
             for x in v:
-                walk(x)
+                walk(x, keys, None)
         elif isinstance(v, str):
             enc = json.dumps(v, ensure_ascii=False)
             pos = src.find(enc, cursor)
@@ -240,9 +344,18 @@ def _scan_json(src: str) -> list[tuple[str, int, Kind]] | None:
                 pos = src.find(enc)
             if pos >= 0:
                 cursor = pos + len(enc)
-            out.append((v, max(pos, 0) + 1, "json_value"))
+            ident: str | None = None
+            if parent and keys:
+                last = keys[-1]
+                if isinstance(parent.get("name"), str) and isinstance(parent.get("in"), str) and last == "description":
+                    ident = f"{parent['in']}:{parent['name']}"
+                elif isinstance(parent.get("operationId"), str) and last in ("summary", "description"):
+                    ident = f"{parent['operationId']}.{last}"
+            if ident is None and keys:
+                ident = ".".join(keys[-3:])
+            out.append((v, max(pos, 0) + 1, "json_value", ident))
 
-    walk(data)
+    walk(data, [])
     return out
 
 
@@ -261,17 +374,23 @@ def _skip(lines: list[str], line: int, text: str) -> bool:
     return bool(re.match(r"\s*(import\b|export\s.+\sfrom\b)", cur)) or "require(" in head
 
 
-def _extract(path: Path, src: str) -> list[tuple[str, int, Kind]]:
+def _extract(path: Path, src: str) -> list[tuple[str, int, Kind, str | None]]:
     if Path(path).suffix == ".json":
         got = _scan_json(src)
         if got is not None:
             return got
-    return _scan_code(src, jsx=Path(path).suffix not in _NO_JSX)
+    return [(t, off, kind, _infer_code_identifier(src, off, kind)) for t, off, kind in _scan_code(src, jsx=Path(path).suffix not in _NO_JSX)]
 
 
-def extract_strings(path: Path, full_text: str, changed_text: str | None = None) -> list[Found]:
+def extract_strings(
+    path: Path, full_text: str, changed_text: str | None = None, *, include_api_docs: bool = False
+) -> list[Found]:
     if _GENERATED_HEAD.search(full_text[:600]):
         return []
+    is_openapi_json = Path(path).suffix == ".json" and bool(_OPENAPI_JSON_HEAD.search(full_text[:600]))
+    if is_openapi_json and not include_api_docs:
+        return []
+    file_is_api_doc = is_openapi_json or is_api_doc_file(path)
     lo, hi, src = 0, len(full_text), full_text
     snippet_only = False
     if changed_text is not None:
@@ -280,13 +399,17 @@ def extract_strings(path: Path, full_text: str, changed_text: str | None = None)
             lo, hi = pos, pos + len(changed_text)
         else:
             src, lo, hi, snippet_only = changed_text, 0, len(changed_text), True
+    api_spans = [] if Path(path).suffix == ".json" else _api_decorator_spans(src)
     lines = src.splitlines()
     seen: set[tuple[str, int]] = set()
     out: list[Found] = []
-    for text, off, kind in _extract(path, src):
+    for text, off, kind, ident in _extract(path, src):
         if not (lo <= off < hi) or not HANGUL.search(text):
             continue
         if kind in ("string", "template") and _is_comparison(src, off, text):
+            continue
+        in_api_dec = any(s <= off < e for s, e in api_spans)
+        if in_api_dec and not include_api_docs and not file_is_api_doc:
             continue
         line = _line_of(src, off)
         if _skip(lines, line, text):
@@ -296,7 +419,8 @@ def extract_strings(path: Path, full_text: str, changed_text: str | None = None)
             continue
         seen.add((text, shown_line))
         ctx = "\n".join(lines[max(0, line - 6) : line + 5])
-        out.append(Found(text=text, line=shown_line, context=ctx, kind=kind))
+        comp = "api_doc" if (file_is_api_doc or in_api_dec) else "auto"
+        out.append(Found(text=text, line=shown_line, context=ctx, kind=kind, identifier=ident, component_type=comp))
     return out
 
 
@@ -306,4 +430,4 @@ def count_open(path: Path, original: str) -> int:
         full = Path(path).read_text(encoding="utf-8")
     except OSError:
         return 0
-    return sum(1 for f in extract_strings(Path(path), full) if f.text == original)
+    return sum(1 for f in extract_strings(Path(path), full, include_api_docs=True) if f.text == original)

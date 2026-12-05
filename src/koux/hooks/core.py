@@ -12,7 +12,7 @@ from pathlib import Path
 from koux.config import Settings
 from koux.hooks import worker
 from koux.hooks.agents.base import EditEvent, StopDecision, StopEvent
-from koux.hooks.extract import count_open, extract_strings, is_target, is_test_file
+from koux.hooks.extract import count_open, extract_strings, is_explicitly_included, is_target, is_test_file
 from koux.hooks.gitscan import scan_git_changes
 from koux.hooks.log import hook_log
 from koux.hooks.state import Job, PendingIssue, SessionState, text_hash
@@ -111,7 +111,8 @@ def handle_edit(ev: EditEvent, settings: Settings, deliver: bool = True) -> str 
                     continue
                 full = path.read_text(encoding="utf-8", errors="replace")
                 bucket = by_root.setdefault(cfg.root, (cfg, []))[1]
-                for fd in extract_strings(path, full, ef.changed_text):
+                opt_in = is_explicitly_included(path, cfg)
+                for fd in extract_strings(path, full, ef.changed_text, include_api_docs=opt_in):
                     h = text_hash(fd.text)
                     if h in st.passed or h in st.suggested or PendingIssue.make_key(str(path), fd.text) in st.pending:
                         continue
@@ -119,8 +120,13 @@ def handle_edit(ev: EditEvent, settings: Settings, deliver: bool = True) -> str 
                         continue
                     if any(it["text"] == fd.text and it["file"] == str(path) for it in bucket):
                         continue
-                    bucket.append({"id": str(len(bucket) + 1), "text": fd.text, "component_type": "auto",
-                                   "context": fd.context, "file": str(path), "line": fd.line or None})
+                    item_dict = {
+                        "id": str(len(bucket) + 1), "text": fd.text, "component_type": fd.component_type,
+                        "context": fd.context, "file": str(path), "line": fd.line or None,
+                    }
+                    if fd.identifier and fd.component_type == "api_doc":
+                        item_dict["identifier"] = fd.identifier
+                    bucket.append(item_dict)
             for root, (cfg, items) in by_root.items():
                 if not items:
                     continue

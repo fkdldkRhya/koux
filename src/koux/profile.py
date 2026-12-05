@@ -209,6 +209,10 @@ async def build_profile(root: Path, cfg: ProjectConfig, engine, settings: Settin
         prof["words"] = words
     if ends := endings(texts):
         prof["endings"] = ends
+    from koux.naturalness import count_awkward
+
+    if awkward := count_awkward(texts):
+        prof["awkward"] = awkward
     prof["term_candidates"] = await _pick_terms(engine, settings, _term_pool(_occurrences(root, cfg)))
     return prof
 

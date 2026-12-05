@@ -139,6 +139,7 @@ def eval_cmd(
     title = f"평가 결과 · {settings.model} · {len(rep.rows)}건 · 배치 {batch}"
     con.print(Panel(summary, title=title, title_align="left", box=box.ROUNDED, border_style="#8B5CF6", expand=False))
     if out:
+        out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps(_summary(rep, settings.model, batch, repeat, auto) | {"shuffle": shuffle, "temperature": settings.temperature}, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
