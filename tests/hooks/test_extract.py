@@ -288,3 +288,61 @@ def test_hook_handle_edit_wires_openapi_opt_in_and_keeps_ui_identifier_clean(tmp
     # 일반 UI 문구는 identifier를 모델에 넘기지 않아 기존 UI 프롬프트와 바이트 동일성을 유지한다
     assert "identifier" not in by_text["적용하지 않고 닫기"]
     assert by_text["적용하지 않고 닫기"]["component_type"] == "auto"
+
+
+def test_monorepo_default_vs_opt_in_and_count_open_resolution(tmp_path, monkeypatch):
+    """실제 NestJS+React 모노레포(openapi.json, *-openapi.ts, Nest 컨트롤러, React UI)의 기본 제외 vs opt-in 동작."""
+    from koux.config import Settings
+    from koux.hooks import core
+    from koux.hooks.agents.base import EditEvent, EditedFile
+    from koux.hooks.extract import count_open
+    from koux.hooks.worker import load_job
+
+    spawned: list[Path] = []
+    monkeypatch.setattr(core, "spawn_worker", lambda jp: spawned.append(jp))
+    (tmp_path / ".git").mkdir()
+
+    openapi = tmp_path / "apps/api/openapi.json"
+    models_api = tmp_path / "apps/api/src/models/models-openapi.ts"
+    controller = tmp_path / "apps/api/src/cost-deals/cost-deals.controller.ts"
+    ui = tmp_path / "apps/web/src/components/SpecSheet.tsx"
+    for p in (openapi, models_api, controller, ui):
+        p.parent.mkdir(parents=True, exist_ok=True)
+
+    openapi.write_text('{"openapi":"3.0.0","paths":{"/contacts":{"put":{"operationId":"SaveContacts","summary":"담당자 저장(통째로)(B03)"}}}}', encoding="utf-8")
+    models_api.write_text('export const Q = q("fields", str, "찾는 칸(쉼표로, 비우면 통합검색 칸)");\n', encoding="utf-8")
+    controller.write_text(
+        'export class CostDealsController {\n'
+        '  @ApiOperation({ summary: "협의 승인(승인자·시각을 남김)" })\n'
+        '  approve() { throw new NotFoundException("결재를 사용하지 않는 문서 종류입니다."); }\n'
+        '}\n',
+        encoding="utf-8",
+    )
+    ui.write_text('export const S = () => <Button>적용하지 않고 닫기</Button>;\n', encoding="utf-8")
+
+    files = [EditedFile(path=p) for p in (openapi, models_api, controller, ui)]
+    # 1) 기본 설정: OpenAPI 파일과 @ApiOperation은 건너뛰고 런타임 오류·React UI만 검수
+    core.handle_edit(EditEvent(agent="claude", session_id="s-default", cwd=tmp_path, files=files), Settings(home=tmp_path / ".h1"), deliver=False)
+    job_default = load_job(spawned[-1])
+    texts_default = {it["text"]: it for it in job_default["items"]}
+    assert set(texts_default) == {"결재를 사용하지 않는 문서 종류입니다.", "적용하지 않고 닫기"}
+    assert all("identifier" not in it and it["component_type"] == "auto" for it in texts_default.values())
+
+    # 2) opt-in 설정: OpenAPI/컨트롤러까지 포함해 api_doc + identifier로 검수, 수정 후 count_open 0 확인
+    (tmp_path / ".koux.yaml").write_text(
+        "include:\n  - apps/api/openapi.json\n  - '**/*-openapi.ts'\n  - '**/*.controller.ts'\n",
+        encoding="utf-8",
+    )
+    core.handle_edit(EditEvent(agent="claude", session_id="s-optin", cwd=tmp_path, files=files), Settings(home=tmp_path / ".h2"), deliver=False)
+    job_optin = load_job(spawned[-1])
+    texts_optin = {it["text"]: it for it in job_optin["items"]}
+    assert texts_optin["담당자 저장(통째로)(B03)"]["component_type"] == "api_doc"
+    assert texts_optin["담당자 저장(통째로)(B03)"]["identifier"] == "SaveContacts.summary"
+    assert texts_optin["찾는 칸(쉼표로, 비우면 통합검색 칸)"]["identifier"] == "fields"
+    assert texts_optin["협의 승인(승인자·시각을 남김)"]["component_type"] == "api_doc"
+    assert texts_optin["결재를 사용하지 않는 문서 종류입니다."]["component_type"] == "auto"
+    assert "identifier" not in texts_optin["적용하지 않고 닫기"]
+
+    assert count_open(openapi, "담당자 저장(통째로)(B03)") == 1
+    openapi.write_text(openapi.read_text(encoding="utf-8").replace("담당자 저장(통째로)(B03)", "담당자 목록 전체 교체(B03)"), encoding="utf-8")
+    assert count_open(openapi, "담당자 저장(통째로)(B03)") == 0

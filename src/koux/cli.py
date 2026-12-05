@@ -323,6 +323,17 @@ def _print_profile(con, prof: dict, root: Path) -> None:
     if terms:
         con.print("보호할 용어 후보: " + ", ".join(f"{escape(c['term'])}({c['files']}파일·{c['count']}회)" for c in terms))
         con.print("[dim]확정하려면 .koux.yaml 위쪽 terms에 옮기고, 빼려면 ignore_terms에 적으세요.[/]")
+    awk = prof.get("awkward") or {}
+    if awk:
+        awk_label = {
+            "colloquial_adverb": "구어 괄호 부사",
+            "missing_predicate": "서술어 누락",
+            "ambiguous_adnominal": "모호한 관형어",
+            "everyday_for_term": "일상어 치환",
+        }
+        detail = ", ".join(f"{awk_label.get(k, k)} {v}건" for k, v in sorted(awk.items(), key=lambda kv: -kv[1]))
+        con.print(f"어색한 조어 패턴 {sum(awk.values())}건: {detail}")
+        con.print("[dim]검수 시 이 표현들은 힌트를 붙여 정착된 UI·기술 용어로 다듬습니다.[/]")
 
 
 def _make_profile(path: Path, model: str | None) -> tuple[Path, dict]:

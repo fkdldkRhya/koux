@@ -151,3 +151,22 @@ async def test_build_profile_has_endings(tmp_path, settings, glossary):
     r = make_repo(tmp_path, {f"src/P{k}.tsx": jsx(HAEYO[k * 5 : k * 5 + 5]) for k in range(4)})
     p = await build_profile(r, load_project_config(r), Engine(adapter(), glossary, settings), settings)
     assert p["endings"]["sentence"] == {"value": "sentence", "share": 1.0, "n": 20}
+
+
+async def test_profile_records_and_prints_awkward_counts(tmp_path, settings, glossary):
+    from io import StringIO
+    from rich.console import Console
+    from koux.cli import _print_profile
+
+    texts = HAEYO[:18] + ["보일 단위", "담당자 저장(통째로)"]
+    r = make_repo(tmp_path, {f"src/P{k}.tsx": jsx(texts[k * 5 : k * 5 + 5]) for k in range(4)})
+    p = await build_profile(r, load_project_config(r), Engine(adapter(), glossary, settings), settings)
+    assert p["awkward"] == {"ambiguous_adnominal": 1, "colloquial_adverb": 1}
+
+    buf = StringIO()
+    con = Console(file=buf, force_terminal=False, width=120)
+    _print_profile(con, p, r)
+    rendered = buf.getvalue()
+    assert "어색한 조어 패턴 2건" in rendered
+    assert "구어 괄호 부사 1건" in rendered
+    assert "모호한 관형어 1건" in rendered

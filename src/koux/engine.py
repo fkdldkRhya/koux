@@ -152,6 +152,8 @@ def _info_dropped(original: str, polished: str) -> str | None:
         tok = m.group(1)
         if tok not in _LIMITER_STOP and not _LIMITER_POL.search(polished):
             return tok
+    if "통째로" in main_text and not _SCOPE_MARKER.search(polished):
+        return "통째로"
     return None
 
 

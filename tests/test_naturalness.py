@@ -195,3 +195,20 @@ async def test_engine_blocks_hallucinated_code_token(settings, glossary):
     )
     assert "원문에 없는 코드 '(B03)'" in eng.adapter.calls[1][-1]["content"]
     assert outs[0].changed and outs[0].polished == "품목 목록 전체 교체"
+
+
+def test_standalone_tongjjaero_and_verify_api_doc_guidance(glossary):
+    from koux.prompt import build_verify_messages
+
+    assert _info_dropped("폴더를 통째로 삭제합니다.", "폴더 삭제됨") == "통째로"
+    assert _info_dropped("폴더를 통째로 삭제합니다.", "폴더 전체를 삭제합니다.") is None
+
+    # UI 검증 프롬프트에는 api_doc 안내가 붙지 않고, api_doc 검증에만 붙는다
+    ui_verify = build_verify_messages([(MaskedItem("1", "파일 찾기", ComponentType.BUTTON, None), "파일 선택", "r")], Tone.B2B, glossary)
+    assert "api_doc" not in ui_verify[1]["content"]
+    api_verify = build_verify_messages(
+        [(MaskedItem("1", "등록된 단위 이름이 없으면 원본 단위를 표시합니다.", ComponentType.API_DOC, None, "unitName"), "등록된 단위 이름이 없으면 원본 단위를 표시", "r")],
+        Tone.B2B,
+        glossary,
+    )
+    assert "api_doc" in api_verify[1]["content"] and "~합니다." in api_verify[1]["content"]

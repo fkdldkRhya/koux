@@ -93,7 +93,11 @@ def build_verify_messages(edits: list[tuple[MaskedItem, str, str]], tone: Tone, 
     user = _template("verify.md").substitute(
         tone_label=glossary.tones[tone.value].label, tone_name=tone.value, review_json=json.dumps(review, ensure_ascii=False),
     )
-    return [{"role": "system", "content": _system(glossary)}, {"role": "user", "content": user}]
+    prefix = ""
+    if glossary.api_doc and any(i.component_type == ComponentType.API_DOC for i, _, _ in edits):
+        c = glossary.api_doc
+        prefix = f"참고 컴포넌트:\n- api_doc: {c.description}\n\n"
+    return [{"role": "system", "content": _system(glossary)}, {"role": "user", "content": prefix + user}]
 
 
 def _extra_guidance_block(glossary: Glossary, items: list[MaskedItem]) -> str:
