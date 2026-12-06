@@ -7,6 +7,7 @@ from typing import Protocol
 
 from koux.adapters.base import AdapterError, ModelAdapter
 from koux.config import Settings
+from koux.gate import CopyGate
 from koux.glossary import Glossary, merge_glossary
 from koux.jsonparse import extract_json
 from koux.naturalness import detect_awkward, detect_ux_advisories, format_hint
@@ -298,16 +299,70 @@ class _Work:
 
 
 class Engine:
-    def __init__(self, adapter: ModelAdapter, glossary: Glossary, settings: Settings, recorder: RecorderLike | None = None) -> None:
+    def __init__(
+        self,
+        adapter: ModelAdapter,
+        glossary: Glossary,
+        settings: Settings,
+        recorder: RecorderLike | None = None,
+        gate: CopyGate | None = None,
+    ) -> None:
         self.adapter = adapter
         self.glossary = glossary
         self.settings = settings
         self.recorder = recorder
+        self.gate = gate
         self._sem = asyncio.Semaphore(settings.max_concurrency)
+
+    def _apply_gate(self, todo: list["_Work"], glossary: Glossary, trace: Trace, threshold: float) -> list["_Work"]:
+        """Layer 3 결정적 신호·금지어를 우선 통과시키고, 나머지는 Layer 4 게이트로 LLM 호출 여부를 가른다."""
+        if self.gate is None or not todo:
+            return todo
+        avoid = glossary.project.avoid if glossary.project else {}
+        routed: list[_Work] = []
+        to_score: list[_Work] = []
+        l3_hits = 0
+        avoid_hits = 0
+        with trace.step("gate") as d:
+            for w in todo:
+                if detect_awkward(w.item.text, w.item.component_type):
+                    routed.append(w)
+                    l3_hits += 1
+                elif avoid and any(bad in w.item.text for bad in avoid):
+                    routed.append(w)
+                    avoid_hits += 1
+                else:
+                    to_score.append(w)
+            gate_hits = 0
+            skipped = 0
+            scores_by_id: dict[str, float] = {}
+            if to_score:
+                raw_scores = self.gate.score_batch(
+                    [(w.item.text, w.item.component_type.value) for w in to_score]
+                )
+                for w, score in zip(to_score, raw_scores):
+                    scores_by_id[w.item.id] = round(float(score), 4)
+                    if score >= threshold:
+                        routed.append(w)
+                        gate_hits += 1
+                    else:
+                        w.finish(w.masked, False, "", None)
+                        skipped += 1
+            d.update(
+                checked=len(todo),
+                l3_hits=l3_hits,
+                avoid_hits=avoid_hits,
+                gate_hits=gate_hits,
+                skipped=skipped,
+                to_model=len(routed),
+                threshold=threshold,
+                scores=scores_by_id,
+            )
+        return routed
 
     async def run(
         self, items: list[CopyItem], tone: Tone, *, overrides: dict | None = None, client: str = "local", tool: str = "audit",
-        verify: bool | None = None, advise: bool = False,
+        verify: bool | None = None, advise: bool = False, gate_threshold: float | None = None,
     ) -> tuple[list[ItemOutcome], Trace]:
         trace = Trace(client=client, tool=tool)
         glossary = merge_glossary(self.glossary, overrides or {})
@@ -320,6 +375,9 @@ class Engine:
                 else:
                     w.finish(w.masked, False, "", None)
             d.update(total=len(works), to_model=len(todo))
+        if self.gate is not None and todo:
+            thr = self.settings.gate_threshold if gate_threshold is None else gate_threshold
+            todo = self._apply_gate(todo, glossary, trace, thr)
         bs = max(1, self.settings.batch_size)
         batches = [todo[i : i + bs] for i in range(0, len(todo), bs)]
         verify = self.settings.verify if verify is None else verify
@@ -576,9 +634,12 @@ class Engine:
 
     async def audit(
         self, items: list[CopyItem], tone: Tone, *, overrides: dict | None = None, client: str = "local",
-        verify: bool | None = None, advise: bool = False,
+        verify: bool | None = None, advise: bool = False, gate_threshold: float | None = None,
     ) -> AuditResult:
-        outcomes, trace = await self.run(items, tone, overrides=overrides, client=client, tool="audit", verify=verify, advise=advise)
+        outcomes, trace = await self.run(
+            items, tone, overrides=overrides, client=client, tool="audit",
+            verify=verify, advise=advise, gate_threshold=gate_threshold,
+        )
         src = {i.id: i for i in items}
         issues = [
             AuditIssue(
@@ -615,9 +676,13 @@ class Engine:
     async def polish(
         self, text: str, component_type: ComponentType, tone: Tone, context: str | None = None,
         *, overrides: dict | None = None, client: str = "local", advise: bool = False,
+        gate_threshold: float | None = None,
     ) -> PolishResult:
         item = CopyItem(id="1", text=text, component_type=component_type, context=context)
-        outcomes, trace = await self.run([item], tone, overrides=overrides, client=client, tool="polish", advise=advise)
+        outcomes, trace = await self.run(
+            [item], tone, overrides=overrides, client=client, tool="polish",
+            advise=advise, gate_threshold=gate_threshold,
+        )
         o = outcomes[0]
         return PolishResult(
             original=text, polished=o.polished, changed=o.changed, reason=o.reason or (o.fallback_reason or ""),

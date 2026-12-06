@@ -37,6 +37,8 @@ class Settings(BaseSettings):
     profile_sample: int = 40  # 프로필 품질 판정에 쓸 표본 수
     max_concurrency: int = 2
     glossary_path: Path | None = None
+    gate_model: Path | None = None  # 설정 시 Layer 4 인코더 게이트로 LLM 호출 전 사전 필터링
+    gate_threshold: float = 0.70  # 게이트 확률 임계값 (Layer 3·금지어 미적중 시 이 값 이상만 LLM 호출)
 
     # 서버 · 인증 · 제한
     host: str = "127.0.0.1"

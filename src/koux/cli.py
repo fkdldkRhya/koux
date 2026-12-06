@@ -33,7 +33,12 @@ def build_engine(settings: Settings, project: ProjectConfig | None = None, *, qu
         glossary = merge_glossary(glossary, over)
     level = "quiet" if quiet else settings.log_level
     recorder = Recorder(level, make_console(), settings.log_file)
-    return Engine(adapter, glossary, settings, recorder)
+    gate = None
+    if settings.gate_model is not None:
+        from koux.gate import EncoderGate
+
+        gate = EncoderGate(settings.gate_model)
+    return Engine(adapter, glossary, settings, recorder, gate=gate)
 
 
 MODEL_HELP = "모델 태그 (기본: KOUX_MODEL, 예: gemma4:26b-a4b)"

@@ -126,3 +126,33 @@ def test_minimal_pair_validator_guards():
         "당신의 주문 내역이 성공적으로 저장되었습니다.",
     )
     assert ok_l3 and is_l3
+
+
+def test_hard_neg_pair_validator_guards():
+    mp_path = Path(__file__).resolve().parents[1] / "eval" / "corpus" / "synth_minimal_pairs.py"
+    spec = importlib.util.spec_from_file_location("synth_minimal_pairs", mp_path)
+    assert spec and spec.loader
+    mp = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mp)
+
+    seed = {
+        "en": "Failed to upload {count} files.",
+        "ko": "파일 {count}개를 업로드하지 못했습니다.",
+        "component_type": "error",
+    }
+    # Natural honorific/style paraphrase passes
+    ok, reason = mp.validate_hard_neg_pair(seed, "파일 {count}개를 업로드하지 못했어요.")
+    assert ok and reason == "ok"
+
+    # Reject identical text
+    ok_same, r_same = mp.validate_hard_neg_pair(seed, "파일 {count}개를 업로드하지 못했습니다.")
+    assert not ok_same and r_same == "identical"
+
+    # Reject Layer 3 awkward translationese
+    ok_awk, r_awk = mp.validate_hard_neg_pair(seed, "당신의 파일 {count}개 업로드가 실패되었습니다.")
+    assert not ok_awk and r_awk == "alt_hits_layer3"
+
+    # Reject placeholder mismatch
+    ok_ph, r_ph = mp.validate_hard_neg_pair(seed, "파일을 업로드하지 못했어요.")
+    assert not ok_ph and r_ph == "placeholder_mismatch"
+

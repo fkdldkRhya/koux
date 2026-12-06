@@ -1,20 +1,27 @@
 #!/usr/bin/env python3
-"""Synthesize train-only Korean UX Minimal Pairs from Pre-2023 MIT/Apache-2.0 repos.
+"""Synthesize train-only Korean UX Minimal Pairs & Style Hard-Negatives from Pre-2023 MIT/Apache-2.0 repos.
 
-Single-direction controlled degradation:
-- Input: real Pre-2023 MIT/Apache-2.0 `(en, human_ko)` UI sentences strictly from
-  non-test / non-val repositories (zero repo leakage).
-- Output: 1:1 contrast pairs `(natural_ko = human_ko [label=0], awkward_ko [label=1])`
-  preserving exact placeholders, numbers, meaning, and similar length, while injecting
-  an UNMISTAKABLE sentence-level Korean UX defect (awkward English passive, literal
-  calque syntax, verbose nominalization, or clumsy non-idiomatic UI phrasing) — never
-  mere honorific swaps (`~해요` vs `~합니다`) or brand synonyms.
+Two modes:
+- `--mode awkward` (default): single-direction controlled degradation producing
+  `(natural_ko [label=0], awkward_ko [label=1])` pairs preserving exact placeholders,
+  numbers, meaning, politeness register, and trailing-period parity.
+- `--mode hard-neg`: produces `(natural_ko [label=0], natural_alt_ko [label=0])`
+  stylistic/honorific/synonym paraphrases where BOTH strings are natural Korean,
+  teaching KoELECTRA NOT to overcorrect valid stylistic variations.
+
+Strict leakage & license hygiene:
+- Automatically excludes every repository in `--baseline-report`'s `test_repos` plus
+  any `--exclude-repo` (e.g. validation repos).
+- Verifies commit-time SPDX (`MIT` or `Apache-2.0`) at `--cutoff` (default 2023-06-30).
+- Content-hashed resume cache (`sha1(repo|ko)`) allows expanding `--target-seeds` and
+  `--max-per-repo` seamlessly while reusing 100% of previously generated outputs.
 """
 from __future__ import annotations
 
 import argparse
 import asyncio
 import difflib
+import hashlib
 import json
 import random
 import re
@@ -49,10 +56,24 @@ STYLE_SHORT = {
     "clumsy_ui_phrasing": "부자연스러운 어순·어색한 동사/구어·직역 어휘(정상 값 이에요, 새로운 것을 생성하시겠습니까, ~가 발견되지 않았습니다)",
 }
 
+HARD_NEG_STYLES = (
+    "honorific_shift",
+    "synonym_brand",
+    "concise_ui",
+    "polite_ui",
+)
+
+HARD_NEG_DESC = {
+    "honorific_shift": "해요체 ↔ 합니다체 자연스러운 종결어미 전환 (의미·자연스러움 유지)",
+    "synonym_brand": "자연스러운 UI 유의어/외래어 교체 (예: 사용자↔유저, 에러↔오류, 삭제↔지우기, 항목↔기록)",
+    "concise_ui": "간결하지만 완전히 자연스러운 한국어 UI 문구로 다듬기",
+    "polite_ui": "부드럽고 친절하지만 번역투가 전혀 없는 자연스러운 UI 문구로 바꾸기",
+}
+
 META_PREFIX_RE = re.compile(r"^(?:원문|수정|자연스러운|어색한|번역|결과)\s*[:：]|```")
 HONORIFIC_TAIL_RE = re.compile(r"(?:하시겠습니까|하시겠어요|하십시오|하세요|해\s*주세요|해주세요|합니다|해요|습니다|어요|아요|됩니다|돼요)[.!?]?$")
 
-SYSTEM_PROMPT = """\
+SYSTEM_PROMPT_AWKWARD = """\
 너는 한국어 UI/UX 번역투 탐지 모델 학습용 '어색한 번역투 대조쌍(Minimal Pair)' 생성기다.
 입력으로 실제 오픈소스 UI의 영어 원문(en), 한국어 문구(ko), 목표 결함 유형(style)이 주어진다.
 각 항목에 대해 `ko`와 **의미·플레이스홀더·숫자는 100% 같지만, 한국인 UX 라이터가 보면 분명히 고치고 싶은 어색한 번역투/기계번역 문장** `awkward_ko`를 1개 생성하라.
@@ -84,6 +105,34 @@ SYSTEM_PROMPT = """\
 반드시 {"items": [{"idx": 0, "awkward_ko": "..."}]} 형태의 JSON만 출력하라.
 """
 
+SYSTEM_PROMPT_HARD_NEG = """\
+너는 한국어 UI/UX 과교정 방지(Hard Negative) 데이터셋 생성기다.
+입력으로 자연스러운 한국어 UI 문구(ko)와 스타일 변형 방향(style)이 주어진다.
+각 항목에 대해 `ko`와 **의미·플레이스홀더·숫자는 100% 같으면서, 둘 다 실무에서 그대로 써도 될 만큼 완전히 자연스러운 다른 한국어 표현** `alt_ko`를 1개 생성하라.
+
+필수 규칙:
+1) `alt_ko`에는 번역투·피동·맞춤법 오류·어색한 표현을 절대 넣지 말 것.
+2) 플레이스홀더({{x}}, {0}, %s, <tag> 등)와 숫자는 한 글자도 바꾸지 말고 그대로 유지할 것.
+3) `alt_ko`는 반드시 `ko`와 다른 문자열이어야 하며, 길이는 비슷하게(0.7~1.4배) 유지할 것.
+
+예시 입력:
+{"items": [
+  {"idx": 0, "ko": "이 댓글을 삭제하시겠어요?", "style": "honorific_shift"},
+  {"idx": 1, "ko": "일치하는 항목이 없습니다.", "style": "synonym_brand"}
+]}
+예시 출력:
+{"items": [
+  {"idx": 0, "alt_ko": "이 댓글을 삭제하시겠습니까?"},
+  {"idx": 1, "alt_ko": "일치하는 결과가 없습니다."}
+]}
+
+반드시 {"items": [{"idx": 0, "alt_ko": "..."}]} 형태의 JSON만 출력하라.
+"""
+
+
+def content_key(repo: str, ko: str) -> str:
+    return hashlib.sha1(f"{repo}|{ko.strip()}".encode("utf-8")).hexdigest()[:16]
+
 
 def collect_pre_ai_seeds(
     repos_yaml: Path,
@@ -91,9 +140,10 @@ def collect_pre_ai_seeds(
     *,
     excluded_repos: set[str],
     cutoff: str = "2023-06-30",
-    max_per_repo: int = 85,
-    target_seeds: int = 420,
+    max_per_repo: int = 250,
+    target_seeds: int = 800,
     seed: int = 42,
+    styles: tuple[str, ...] = STYLES,
 ) -> list[dict[str, Any]]:
     """Extract clean Pre-2023 MIT/Apache-2.0 (en, ko) UI sentence seeds strictly from non-excluded repos."""
     rng = random.Random(seed)
@@ -142,7 +192,6 @@ def collect_pre_ai_seeds(
                     continue
                 if kv in seen_ko_global:
                     continue
-                # Exclude obviously awkward raw strings as label=0 seeds
                 if any(tok in kv for tok in ("당신의", "당신이", "당신은", "당신을", "성공적으로", "되어졌", "발견되지 않았", "제공되었", "하기를 원하", "수행에 실패")):
                     continue
                 comp = m.infer_component_type(key, kv)
@@ -163,6 +212,7 @@ def collect_pre_ai_seeds(
                     "component_type": comp,
                     "en": ev,
                     "ko": kv,
+                    "ckey": content_key(slug, kv),
                 })
 
         if repo_rows:
@@ -178,7 +228,7 @@ def collect_pre_ai_seeds(
             i = idx_map[r]
             if i < len(per_repo[r]):
                 item = dict(per_repo[r][i])
-                item["style"] = STYLES[len(selected) % len(STYLES)]
+                item["style"] = styles[len(selected) % len(styles)]
                 item["seed_id"] = f"mp_{len(selected):04d}"
                 selected.append(item)
                 idx_map[r] = i + 1
@@ -201,10 +251,7 @@ def validate_minimal_pair(
     seed_row: dict[str, Any],
     awkward_ko: str,
 ) -> tuple[bool, str, bool]:
-    """Validate structural integrity and contrast quality of `(natural_ko, awkward_ko)`.
-
-    Returns (is_valid, reason, awkward_hits_layer3).
-    """
+    """Validate structural integrity and contrast quality of `(natural_ko, awkward_ko)`."""
     nat = seed_row["ko"].strip()
     awk = awkward_ko.strip()
     en = seed_row["en"].strip()
@@ -242,21 +289,79 @@ def validate_minimal_pair(
     return True, "ok", awk_hits_l3
 
 
-async def synth_batch(adapter: OpenAICompatAdapter, chunk: list[tuple[int, dict[str, Any]]]) -> dict[int, str]:
-    payload = [
-        {
-            "idx": idx,
-            "en": row["en"],
-            "ko": row["ko"],
-            "style": f"{row['style']} ({STYLE_SHORT[row['style']]})",
-        }
-        for idx, row in chunk
-    ]
+def validate_hard_neg_pair(seed_row: dict[str, Any], alt_ko: str) -> tuple[bool, str]:
+    """Validate a natural-to-natural stylistic hard-negative pair `(ko, alt_ko)`."""
+    nat = seed_row["ko"].strip()
+    alt = alt_ko.strip()
+    en = seed_row["en"].strip()
+
+    if not alt:
+        return False, "empty"
+    if "\n" in alt:
+        return False, "multiline"
+    if META_PREFIX_RE.search(alt):
+        return False, "meta_prefix"
+    if not m.HANGUL_RE.search(alt):
+        return False, "no_hangul"
+    if nat == alt:
+        return False, "identical"
+    if m.extract_placeholders(alt) != m.extract_placeholders(en):
+        return False, "placeholder_mismatch"
+    if Counter(m.NUMBER_RE.findall(nat)) != Counter(m.NUMBER_RE.findall(alt)):
+        return False, "number_mismatch"
+
+    len_ratio = len(alt) / max(1, len(nat))
+    if not (0.60 <= len_ratio <= 1.50):
+        return False, f"len_ratio:{len_ratio:.2f}"
+    sim = difflib.SequenceMatcher(None, nat, alt).ratio()
+    if sim < 0.30:
+        return False, f"sim:{sim:.2f}"
+
+    try:
+        comp_enum = ComponentType(seed_row.get("component_type", "general"))
+    except ValueError:
+        comp_enum = ComponentType.GENERAL
+    if detect_awkward(alt, comp_enum):
+        return False, "alt_hits_layer3"
+    return True, "ok"
+
+
+async def synth_batch(
+    adapter: OpenAICompatAdapter,
+    chunk: list[tuple[int, dict[str, Any]]],
+    *,
+    mode: str = "awkward",
+) -> dict[int, str]:
+    if mode == "hard-neg":
+        payload = [
+            {
+                "idx": idx,
+                "en": row["en"],
+                "ko": row["ko"],
+                "style": f"{row['style']} ({HARD_NEG_DESC[row['style']]})",
+            }
+            for idx, row in chunk
+        ]
+        sys_prompt = SYSTEM_PROMPT_HARD_NEG
+        out_field = "alt_ko"
+    else:
+        payload = [
+            {
+                "idx": idx,
+                "en": row["en"],
+                "ko": row["ko"],
+                "style": f"{row['style']} ({STYLE_SHORT[row['style']]})",
+            }
+            for idx, row in chunk
+        ]
+        sys_prompt = SYSTEM_PROMPT_AWKWARD
+        out_field = "awkward_ko"
+
     messages = [
-        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "system", "content": sys_prompt},
         {"role": "user", "content": json.dumps({"items": payload}, ensure_ascii=False)},
     ]
-    raw = await adapter.generate(messages, json_mode=True, temperature=0.35, max_tokens=1600)
+    raw = await adapter.generate(messages, json_mode=True, temperature=0.35, max_tokens=2400)
     try:
         parsed = extract_json(raw)
     except ValueError:
@@ -271,31 +376,31 @@ async def synth_batch(adapter: OpenAICompatAdapter, chunk: list[tuple[int, dict[
             idx = int(item["idx"])
         except (TypeError, ValueError):
             continue
-        awk = str(item.get("awkward_ko", "")).strip()
-        if awk:
-            out[idx] = awk
+        txt = str(item.get(out_field, "")).strip()
+        if txt:
+            out[idx] = txt
     return out
 
 
-def _flush_outputs(
+def _flush_awkward(
     out_dir: Path,
     seeds: list[dict[str, Any]],
-    raw_by_id: dict[str, str],
+    raw_by_ckey: dict[str, str],
     *,
     excluded_repos: set[str],
     max_layer3_frac: float = 0.15,
 ) -> dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
     with (out_dir / "raw_pairs.jsonl").open("w", encoding="utf-8") as fh:
-        for sid in sorted(raw_by_id):
-            fh.write(json.dumps({"seed_id": sid, "awkward_ko": raw_by_id[sid]}, ensure_ascii=False) + "\n")
+        for ck in sorted(raw_by_ckey):
+            fh.write(json.dumps({"ckey": ck, "awkward_ko": raw_by_ckey[ck]}, ensure_ascii=False) + "\n")
 
     valid_non_l3: list[dict[str, Any]] = []
     valid_l3: list[dict[str, Any]] = []
     reject_reasons: Counter[str] = Counter()
 
     for s in seeds:
-        awk = raw_by_id.get(s["seed_id"])
+        awk = raw_by_ckey.get(s["ckey"])
         if not awk:
             continue
         nat_s = s["ko"].strip()
@@ -331,7 +436,7 @@ def _flush_outputs(
             "component_type": p["component_type"],
             "domain": p["domain"],
             "en": p["en"],
-            "pair_id": p["seed_id"],
+            "pair_id": p["ckey"],
             "style": p["style"],
             "license_spdx": p["license_spdx"],
         }
@@ -357,9 +462,11 @@ def _flush_outputs(
             fh.write(json.dumps(r, ensure_ascii=False) + "\n")
 
     summary = {
+        "mode": "awkward",
         "excluded_repos": sorted(excluded_repos),
         "total_seeds": len(seeds),
-        "processed_seeds": len(raw_by_id),
+        "processed_seeds": sum(1 for s in seeds if s["ckey"] in raw_by_ckey),
+        "cached_total": len(raw_by_ckey),
         "valid_non_l3": len(valid_non_l3),
         "valid_l3_total": len(valid_l3),
         "kept_pairs": len(kept_pairs),
@@ -372,12 +479,60 @@ def _flush_outputs(
     return summary
 
 
+def _flush_hard_neg(
+    out_dir: Path,
+    seeds: list[dict[str, Any]],
+    raw_by_ckey: dict[str, str],
+    *,
+    excluded_repos: set[str],
+) -> dict[str, Any]:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    with (out_dir / "raw_hard_negs.jsonl").open("w", encoding="utf-8") as fh:
+        for ck in sorted(raw_by_ckey):
+            fh.write(json.dumps({"ckey": ck, "alt_ko": raw_by_ckey[ck]}, ensure_ascii=False) + "\n")
+
+    kept: list[dict[str, Any]] = []
+    reject_reasons: Counter[str] = Counter()
+    for s in seeds:
+        alt = raw_by_ckey.get(s["ckey"])
+        if not alt:
+            continue
+        ok, reason = validate_hard_neg_pair(s, alt)
+        if not ok:
+            reject_reasons[reason] += 1
+            continue
+        kept.append({
+            **s,
+            "natural_a": s["ko"].strip(),
+            "natural_b": alt.strip(),
+            "source": "synth_style_hard_neg",
+        })
+
+    with (out_dir / "hard_neg_pairs.jsonl").open("w", encoding="utf-8") as fh:
+        for p in kept:
+            fh.write(json.dumps(p, ensure_ascii=False) + "\n")
+
+    summary = {
+        "mode": "hard-neg",
+        "excluded_repos": sorted(excluded_repos),
+        "total_seeds": len(seeds),
+        "processed_seeds": sum(1 for s in seeds if s["ckey"] in raw_by_ckey),
+        "kept_pairs": len(kept),
+        "style_counts": dict(Counter(p["style"] for p in kept)),
+        "repo_counts": dict(Counter(p["repo"] for p in kept).most_common()),
+        "reject_reasons": dict(reject_reasons),
+    }
+    (out_dir / "hard_neg_summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return summary
+
+
 async def run_synthesis(args: argparse.Namespace) -> dict[str, Any]:
     excluded: set[str] = set(args.exclude_repo or [])
     if args.baseline_report and args.baseline_report.exists():
         rep = json.loads(args.baseline_report.read_text(encoding="utf-8"))
         excluded.update(rep.get("test_repos", []))
 
+    styles = HARD_NEG_STYLES if args.mode == "hard-neg" else STYLES
     seeds = collect_pre_ai_seeds(
         args.repos,
         args.clones,
@@ -386,22 +541,43 @@ async def run_synthesis(args: argparse.Namespace) -> dict[str, Any]:
         max_per_repo=args.max_per_repo,
         target_seeds=args.target_seeds,
         seed=args.seed,
+        styles=styles,
     )
     if args.limit is not None:
         seeds = seeds[: args.limit]
 
-    raw_by_id: dict[str, str] = {}
-    raw_path = args.out / "raw_pairs.jsonl"
-    if args.resume and raw_path.exists():
-        for ln in raw_path.read_text(encoding="utf-8").splitlines():
-            if ln.strip():
+    raw_by_ckey: dict[str, str] = {}
+    if args.mode == "awkward":
+        # Seed cache from prior minimal_pairs.jsonl files if supplied
+        for prior_path in (args.import_pairs or []):
+            if prior_path.exists():
+                for ln in prior_path.read_text(encoding="utf-8").splitlines():
+                    if not ln.strip():
+                        continue
+                    r = json.loads(ln)
+                    if r.get("repo") and r.get("natural_ko") and r.get("awkward_ko"):
+                        raw_by_ckey[content_key(r["repo"], r["natural_ko"])] = str(r["awkward_ko"])
+        raw_path = args.out / "raw_pairs.jsonl"
+        if args.resume and raw_path.exists():
+            for ln in raw_path.read_text(encoding="utf-8").splitlines():
+                if not ln.strip():
+                    continue
                 r = json.loads(ln)
-                if r.get("seed_id") and r.get("awkward_ko"):
-                    raw_by_id[r["seed_id"]] = str(r["awkward_ko"])
+                if r.get("ckey") and r.get("awkward_ko"):
+                    raw_by_ckey[r["ckey"]] = str(r["awkward_ko"])
+    else:
+        raw_path = args.out / "raw_hard_negs.jsonl"
+        if args.resume and raw_path.exists():
+            for ln in raw_path.read_text(encoding="utf-8").splitlines():
+                if not ln.strip():
+                    continue
+                r = json.loads(ln)
+                if r.get("ckey") and r.get("alt_ko"):
+                    raw_by_ckey[r["ckey"]] = str(r["alt_ko"])
 
-    pending = [(i, s) for i, s in enumerate(seeds) if s["seed_id"] not in raw_by_id]
+    pending = [(i, s) for i, s in enumerate(seeds) if s["ckey"] not in raw_by_ckey]
     print(
-        f"[synth] seeds={len(seeds)} (excluded_repos={len(excluded)}), cached={len(raw_by_id)}, pending={len(pending)}",
+        f"[synth:{args.mode}] seeds={len(seeds)} (excluded_repos={len(excluded)}), cached_hits={len(seeds)-len(pending)}, pending={len(pending)}",
         flush=True,
     )
 
@@ -410,45 +586,57 @@ async def run_synthesis(args: argparse.Namespace) -> dict[str, Any]:
         if args.model:
             settings.model = args.model
         settings.request_timeout = args.timeout
-        settings.max_tokens = 1600
+        settings.max_tokens = 2400
         adapter = OpenAICompatAdapter(settings)
         t0 = time.time()
+        batches_done = 0
         try:
             for start in range(0, len(pending), args.batch):
+                if args.max_batches is not None and batches_done >= args.max_batches:
+                    break
                 chunk = pending[start : start + args.batch]
                 bt0 = time.time()
                 try:
-                    out = await synth_batch(adapter, chunk)
+                    out = await synth_batch(adapter, chunk, mode=args.mode)
                 except Exception as exc:
                     print(f"  [warn] batch at {start} failed: {exc}", flush=True)
                     out = {}
                 for idx, s in chunk:
                     if idx in out:
-                        raw_by_id[s["seed_id"]] = out[idx]
-                summary = _flush_outputs(args.out, seeds, raw_by_id, excluded_repos=excluded)
+                        raw_by_ckey[s["ckey"]] = out[idx]
+                batches_done += 1
+                if args.mode == "hard-neg":
+                    summary = _flush_hard_neg(args.out, seeds, raw_by_ckey, excluded_repos=excluded)
+                else:
+                    summary = _flush_awkward(args.out, seeds, raw_by_ckey, excluded_repos=excluded)
                 done = min(start + args.batch, len(pending))
                 print(
-                    f"  [synth] {done}/{len(pending)} ({time.time()-bt0:.1f}s, total {time.time()-t0:.0f}s) | kept_pairs={summary['kept_pairs']} (non_l3={summary['valid_non_l3']}, l3={summary['valid_l3_total']})",
+                    f"  [synth:{args.mode}] batch {batches_done} ({done}/{len(pending)}, {time.time()-bt0:.1f}s, total {time.time()-t0:.0f}s) | kept_pairs={summary['kept_pairs']}",
                     flush=True,
                 )
         finally:
             await adapter.close()
 
-    return _flush_outputs(args.out, seeds, raw_by_id, excluded_repos=excluded)
+    if args.mode == "hard-neg":
+        return _flush_hard_neg(args.out, seeds, raw_by_ckey, excluded_repos=excluded)
+    return _flush_awkward(args.out, seeds, raw_by_ckey, excluded_repos=excluded)
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Generate train-only Pre-2023 MIT/Apache-2.0 Korean UX Minimal Pairs.")
+    ap = argparse.ArgumentParser(description="Generate train-only Pre-2023 MIT/Apache-2.0 Korean UX Minimal Pairs & Style Hard-Negatives.")
+    ap.add_argument("--mode", choices=["awkward", "hard-neg"], default="awkward")
     ap.add_argument("--repos", type=Path, default=Path("eval/corpus/repos.yaml"))
     ap.add_argument("--clones", type=Path, default=Path(".private-data/clones"))
     ap.add_argument("--baseline-report", type=Path, default=Path(".private-data/corpus_v2/baseline/rules_baseline.json"))
     ap.add_argument("--exclude-repo", action="append", default=["usememos/memos"], help="Additional repos to exclude (e.g. val repos)")
+    ap.add_argument("--import-pairs", type=Path, action="append", default=[], help="Import previously generated minimal_pairs.jsonl into cache")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--cutoff", default="2023-06-30")
-    ap.add_argument("--max-per-repo", type=int, default=85)
-    ap.add_argument("--target-seeds", type=int, default=420)
+    ap.add_argument("--max-per-repo", type=int, default=250)
+    ap.add_argument("--target-seeds", type=int, default=800)
     ap.add_argument("--limit", type=int, default=None)
-    ap.add_argument("--batch", type=int, default=8)
+    ap.add_argument("--batch", type=int, default=12)
+    ap.add_argument("--max-batches", type=int, default=None, help="Stop cleanly after N batches (combine with --resume)")
     ap.add_argument("--model", default=None)
     ap.add_argument("--timeout", type=float, default=180.0)
     ap.add_argument("--seed", type=int, default=42)
