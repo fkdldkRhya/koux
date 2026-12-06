@@ -54,7 +54,29 @@ STYLE_SHORT = {
     "literal_calque": "영어 문장 구조 직역(정말로 ~하기를 원하시나요, ~로부터 ~를 제거, ~하는 것이 가능합니다, ~을 갖는)",
     "nominalized_verbose": "과도한 명사화·장황한 문어체(~의 수행에 실패하였습니다, ~의 변경을 요청, ~에 대한 ~를 수행)",
     "clumsy_ui_phrasing": "부자연스러운 어순·어색한 동사/구어·직역 어휘(정상 값 이에요, 새로운 것을 생성하시겠습니까, ~가 발견되지 않았습니다)",
+    # Targeted v5 short UI label defect styles (4-13 chars)
+    "short_truncated_verb": "목적어+조사 뒤에 서술어가 잘린 어색한 라벨 (예: '비밀번호 입력'→'암호를 입력', '파일 선택'→'파일을 선택', '댓글 작성'→'댓글을 작성')",
+    "short_redundant_plural": "영어 복수형 직역의 불필요한 '~들'·'~개의 ~들' (예: '반응 {{count}}개'→'{{count}}개의 반응들', '새 파일'→'새로운 파일들')",
+    "short_literal_ui": "영어 단어를 그대로 직역한 부자연스러운 UI 라벨 (예: '더 불러오기'→'더 많은 로드', '미리보기 로딩 중'→'미리보기를 로드하는 중')",
+    "short_clumsy_passive": "짧은 문구에 불필요한 이중피동·번역투 삽입 (예: '삭제된 항목'→'삭제되어진 항목', '선택 항목'→'선택되어진 항목')",
+    # Targeted v5 grammar/plural defect styles (10-55 chars)
+    "dependent_noun_spacing": "의존명사(거/건/것/수/데) 띄어쓰기 오류·구어체 혼용 (예: '새 항목을 만드는 일'→'새로운거 만드는건', '할 수 없어요'→'할수 없어요', '저장한 것을'→'저장한것을')",
+    "redundant_plural_calque": "영어 복수형 직역의 불필요한 '~들' / '~개의 ~들' 중첩 (예: '선택한 항목 {n}개'→'선택된 {n}개의 항목들', '변경 사항 저장'→'변경사항들을 저장')",
 }
+
+TARGETED_SHORT_STYLES = (
+    "short_truncated_verb",
+    "short_redundant_plural",
+    "short_literal_ui",
+    "short_clumsy_passive",
+)
+
+TARGETED_GRAMMAR_STYLES = (
+    "dependent_noun_spacing",
+    "redundant_plural_calque",
+    "awkward_passive",
+    "clumsy_ui_phrasing",
+)
 
 HARD_NEG_STYLES = (
     "honorific_shift",
@@ -63,11 +85,20 @@ HARD_NEG_STYLES = (
     "polite_ui",
 )
 
+HARD_NEG_SHORT_STYLES = (
+    "short_noun_alt",
+    "short_synonym_alt",
+    "short_polite_alt",
+)
+
 HARD_NEG_DESC = {
     "honorific_shift": "해요체 ↔ 합니다체 자연스러운 종결어미 전환 (의미·자연스러움 유지)",
     "synonym_brand": "자연스러운 UI 유의어/외래어 교체 (예: 사용자↔유저, 에러↔오류, 삭제↔지우기, 항목↔기록)",
     "concise_ui": "간결하지만 완전히 자연스러운 한국어 UI 문구로 다듬기",
     "polite_ui": "부드럽고 친절하지만 번역투가 전혀 없는 자연스러운 UI 문구로 바꾸기",
+    "short_noun_alt": "짧은 명사형 UI 라벨의 자연스러운 다른 표기 (예: '비밀번호 입력'↔'비밀번호 입력하기', '연결 중지'↔'연결 끊기')",
+    "short_synonym_alt": "짧은 UI 라벨의 자연스러운 유의어 교체 (예: '마지막 업데이트'↔'최근 업데이트', '새 파일'↔'신규 파일')",
+    "short_polite_alt": "짧은 UI 라벨을 자연스럽고 완전한 한국어 안내로 바꾸기 (예: '댓글 작성하기'↔'댓글 쓰기', '더 불러오기'↔'더 보기')",
 }
 
 META_PREFIX_RE = re.compile(r"^(?:원문|수정|자연스러운|어색한|번역|결과)\s*[:：]|```")
@@ -105,6 +136,53 @@ SYSTEM_PROMPT_AWKWARD = """\
 반드시 {"items": [{"idx": 0, "awkward_ko": "..."}]} 형태의 JSON만 출력하라.
 """
 
+SYSTEM_PROMPT_AWKWARD_SHORT = """\
+너는 한국어 UI/UX 짧은 라벨·버튼·플레이스홀더 결함 탐지 학습용 대조쌍(Minimal Pair) 생성기다.
+입력으로 짧은 오픈소스 UI 문구(4~13자)의 영어 원문(en), 자연스러운 한국어(ko), 목표 결함 유형(style)이 주어진다.
+각 항목에 대해 `ko`와 **의미·플레이스홀더·숫자는 같지만, 실제 한국어 앱에서 보면 어색해서 고치고 싶은 짧은 UI 문구** `awkward_ko`를 1개 생성하라.
+
+절대 금지 사항:
+1) 자연스러운 유의어 교체 금지 (예: '비밀번호 입력' → '암호 입력' 금지. 둘 다 자연스러움!)
+2) 플레이스홀더({{x}}, {0}, %s 등)와 숫자는 한 글자도 바꾸지 말 것.
+3) 문장을 길게 늘리지 말고 원래 길이에 가깝게(최대 1.7배 이내) 짧은 라벨 형태를 유지할 것.
+
+4가지 style 예시:
+입력:
+{"items": [
+  {"idx": 0, "en": "Enter password", "ko": "비밀번호 입력", "style": "short_truncated_verb"},
+  {"idx": 1, "en": "{{count}} reactions", "ko": "반응 {{count}}개", "style": "short_redundant_plural"},
+  {"idx": 2, "en": "Load more", "ko": "더 불러오기", "style": "short_literal_ui"},
+  {"idx": 3, "en": "Deleted items", "ko": "삭제된 항목", "style": "short_clumsy_passive"}
+]}
+출력:
+{"items": [
+  {"idx": 0, "awkward_ko": "비밀번호를 입력"},
+  {"idx": 1, "awkward_ko": "{{count}}개의 반응들"},
+  {"idx": 2, "awkward_ko": "더 많은 로드"},
+  {"idx": 3, "awkward_ko": "삭제되어진 항목들"}
+]}
+
+반드시 {"items": [{"idx": 0, "awkward_ko": "..."}]} 형태의 JSON만 출력하라.
+"""
+
+SYSTEM_PROMPT_AWKWARD_GRAMMAR = """\
+너는 한국어 UI/UX 번역투·띄어쓰기·복수형 직역 탐지 모델 학습용 대조쌍(Minimal Pair) 생성기다.
+입력으로 실제 오픈소스 UI의 영어 원문(en), 자연스러운 한국어(ko), 목표 결함 유형(style)이 주어진다.
+각 항목에 대해 `ko`와 **의미·플레이스홀더·숫자는 100% 같지만, 한국인 UX 라이터가 분명히 교정하고 싶은 결함 문구** `awkward_ko`를 1개 생성하라.
+
+특히 다음 결함을 자연스럽게 재현하라:
+- `dependent_noun_spacing`: 의존명사(것/거/건/수/데/때) 띄어쓰기 오류나 구어체 축약 혼용 (예: '새 항목 만들기' → '새로운거 만드는건', '복구할 수 없습니다' → '복구할수 없습니다', '선택한 것을 삭제' → '선택한것을 삭제')
+- `redundant_plural_calque`: 영어 복수형 직역으로 불필요한 '~들' / '~개의 ~들' 삽입 (예: '선택한 파일 3개' → '선택된 3개의 파일들', '모든 알림 끄기' → '모든 알림들을 끄기')
+- `awkward_passive` / `clumsy_ui_phrasing`: 영어 수동태 직역 또는 부자연스러운 어순
+
+절대 금지 사항:
+1) 단순 존댓말 변경이나 자연스러운 유의어 교체 금지.
+2) 플레이스홀더({{x}}, {0}, %s, <tag> 등)와 숫자는 한 글자도 바꾸지 말 것.
+3) `ko`의 끝 마침표(.) 유무와 말투를 그대로 유지할 것.
+
+반드시 {"items": [{"idx": 0, "awkward_ko": "..."}]} 형태의 JSON만 출력하라.
+"""
+
 SYSTEM_PROMPT_HARD_NEG = """\
 너는 한국어 UI/UX 과교정 방지(Hard Negative) 데이터셋 생성기다.
 입력으로 자연스러운 한국어 UI 문구(ko)와 스타일 변형 방향(style)이 주어진다.
@@ -113,17 +191,21 @@ SYSTEM_PROMPT_HARD_NEG = """\
 필수 규칙:
 1) `alt_ko`에는 번역투·피동·맞춤법 오류·어색한 표현을 절대 넣지 말 것.
 2) 플레이스홀더({{x}}, {0}, %s, <tag> 등)와 숫자는 한 글자도 바꾸지 말고 그대로 유지할 것.
-3) `alt_ko`는 반드시 `ko`와 다른 문자열이어야 하며, 길이는 비슷하게(0.7~1.4배) 유지할 것.
+3) `alt_ko`는 반드시 `ko`와 다른 문자열이어야 하며, 길이는 비슷하게(0.65~1.5배) 유지할 것.
 
 예시 입력:
 {"items": [
   {"idx": 0, "ko": "이 댓글을 삭제하시겠어요?", "style": "honorific_shift"},
-  {"idx": 1, "ko": "일치하는 항목이 없습니다.", "style": "synonym_brand"}
+  {"idx": 1, "ko": "일치하는 항목이 없습니다.", "style": "synonym_brand"},
+  {"idx": 2, "ko": "마지막 업데이트", "style": "short_synonym_alt"},
+  {"idx": 3, "ko": "연결 중지", "style": "short_noun_alt"}
 ]}
 예시 출력:
 {"items": [
   {"idx": 0, "alt_ko": "이 댓글을 삭제하시겠습니까?"},
-  {"idx": 1, "alt_ko": "일치하는 결과가 없습니다."}
+  {"idx": 1, "alt_ko": "일치하는 결과가 없습니다."},
+  {"idx": 2, "alt_ko": "최근 업데이트"},
+  {"idx": 3, "alt_ko": "연결 끊기"}
 ]}
 
 반드시 {"items": [{"idx": 0, "alt_ko": "..."}]} 형태의 JSON만 출력하라.
@@ -144,6 +226,9 @@ def collect_pre_ai_seeds(
     target_seeds: int = 800,
     seed: int = 42,
     styles: tuple[str, ...] = STYLES,
+    min_len: int = 14,
+    max_len: int = 110,
+    min_en_words: int = 4,
 ) -> list[dict[str, Any]]:
     """Extract clean Pre-2023 MIT/Apache-2.0 (en, ko) UI sentence seeds strictly from non-excluded repos."""
     rng = random.Random(seed)
@@ -184,7 +269,7 @@ def collect_pre_ai_seeds(
                 kv, ev = kv.strip(), ev.strip()
                 if not kv or not ev or "\n" in kv or "\n" in ev:
                     continue
-                if not (14 <= len(kv) <= 110) or len(ev.split()) < 4 or len(ev) > 170:
+                if not (min_len <= len(kv) <= max_len) or len(ev.split()) < min_en_words or len(ev) > 170:
                     continue
                 if not m.HANGUL_RE.search(kv) or not any(c.isascii() and c.isalpha() for c in ev):
                     continue
@@ -255,6 +340,7 @@ def validate_minimal_pair(
     nat = seed_row["ko"].strip()
     awk = awkward_ko.strip()
     en = seed_row["en"].strip()
+    style = seed_row.get("style", "")
 
     if not awk:
         return False, "empty", False
@@ -274,11 +360,15 @@ def validate_minimal_pair(
     if Counter(m.NUMBER_RE.findall(nat)) != Counter(m.NUMBER_RE.findall(awk)):
         return False, "number_mismatch", False
 
+    is_short = len(nat) <= 13
+    lo_len, hi_len = (0.55, 1.90) if is_short else (0.65, 1.65)
     len_ratio = len(awk) / max(1, len(nat))
-    if not (0.65 <= len_ratio <= 1.65):
+    if not (lo_len <= len_ratio <= hi_len):
         return False, f"len_ratio:{len_ratio:.2f}", False
+    lo_sim = 0.18 if is_short else 0.22
+    hi_sim = 0.98 if style == "dependent_noun_spacing" else (0.96 if is_short else 0.94)
     sim = difflib.SequenceMatcher(None, nat, awk).ratio()
-    if sim < 0.22 or sim > 0.94:
+    if sim < lo_sim or sim > hi_sim:
         return False, f"sim:{sim:.2f}", False
 
     try:
@@ -310,11 +400,13 @@ def validate_hard_neg_pair(seed_row: dict[str, Any], alt_ko: str) -> tuple[bool,
     if Counter(m.NUMBER_RE.findall(nat)) != Counter(m.NUMBER_RE.findall(alt)):
         return False, "number_mismatch"
 
+    is_short = len(nat) <= 13
+    lo_len, hi_len = (0.55, 1.80) if is_short else (0.60, 1.50)
     len_ratio = len(alt) / max(1, len(nat))
-    if not (0.60 <= len_ratio <= 1.50):
+    if not (lo_len <= len_ratio <= hi_len):
         return False, f"len_ratio:{len_ratio:.2f}"
     sim = difflib.SequenceMatcher(None, nat, alt).ratio()
-    if sim < 0.30:
+    if sim < (0.20 if is_short else 0.30):
         return False, f"sim:{sim:.2f}"
 
     try:
@@ -331,6 +423,7 @@ async def synth_batch(
     chunk: list[tuple[int, dict[str, Any]]],
     *,
     mode: str = "awkward",
+    style_set: str = "default",
 ) -> dict[int, str]:
     if mode == "hard-neg":
         payload = [
@@ -354,7 +447,12 @@ async def synth_batch(
             }
             for idx, row in chunk
         ]
-        sys_prompt = SYSTEM_PROMPT_AWKWARD
+        if style_set == "targeted_short":
+            sys_prompt = SYSTEM_PROMPT_AWKWARD_SHORT
+        elif style_set == "targeted_grammar":
+            sys_prompt = SYSTEM_PROMPT_AWKWARD_GRAMMAR
+        else:
+            sys_prompt = SYSTEM_PROMPT_AWKWARD
         out_field = "awkward_ko"
 
     messages = [
@@ -532,7 +630,15 @@ async def run_synthesis(args: argparse.Namespace) -> dict[str, Any]:
         rep = json.loads(args.baseline_report.read_text(encoding="utf-8"))
         excluded.update(rep.get("test_repos", []))
 
-    styles = HARD_NEG_STYLES if args.mode == "hard-neg" else STYLES
+    if args.mode == "hard-neg":
+        styles = HARD_NEG_SHORT_STYLES if args.style_set == "targeted_short" else HARD_NEG_STYLES
+    elif args.style_set == "targeted_short":
+        styles = TARGETED_SHORT_STYLES
+    elif args.style_set == "targeted_grammar":
+        styles = TARGETED_GRAMMAR_STYLES
+    else:
+        styles = STYLES
+
     seeds = collect_pre_ai_seeds(
         args.repos,
         args.clones,
@@ -542,6 +648,9 @@ async def run_synthesis(args: argparse.Namespace) -> dict[str, Any]:
         target_seeds=args.target_seeds,
         seed=args.seed,
         styles=styles,
+        min_len=args.min_len,
+        max_len=args.max_len,
+        min_en_words=args.min_en_words,
     )
     if args.limit is not None:
         seeds = seeds[: args.limit]
@@ -577,7 +686,7 @@ async def run_synthesis(args: argparse.Namespace) -> dict[str, Any]:
 
     pending = [(i, s) for i, s in enumerate(seeds) if s["ckey"] not in raw_by_ckey]
     print(
-        f"[synth:{args.mode}] seeds={len(seeds)} (excluded_repos={len(excluded)}), cached_hits={len(seeds)-len(pending)}, pending={len(pending)}",
+        f"[synth:{args.mode}:{args.style_set}] seeds={len(seeds)} (excluded_repos={len(excluded)}), cached_hits={len(seeds)-len(pending)}, pending={len(pending)}",
         flush=True,
     )
 
@@ -597,7 +706,7 @@ async def run_synthesis(args: argparse.Namespace) -> dict[str, Any]:
                 chunk = pending[start : start + args.batch]
                 bt0 = time.time()
                 try:
-                    out = await synth_batch(adapter, chunk, mode=args.mode)
+                    out = await synth_batch(adapter, chunk, mode=args.mode, style_set=args.style_set)
                 except Exception as exc:
                     print(f"  [warn] batch at {start} failed: {exc}", flush=True)
                     out = {}
@@ -611,7 +720,7 @@ async def run_synthesis(args: argparse.Namespace) -> dict[str, Any]:
                     summary = _flush_awkward(args.out, seeds, raw_by_ckey, excluded_repos=excluded)
                 done = min(start + args.batch, len(pending))
                 print(
-                    f"  [synth:{args.mode}] batch {batches_done} ({done}/{len(pending)}, {time.time()-bt0:.1f}s, total {time.time()-t0:.0f}s) | kept_pairs={summary['kept_pairs']}",
+                    f"  [synth:{args.mode}:{args.style_set}] batch {batches_done} ({done}/{len(pending)}, {time.time()-bt0:.1f}s, total {time.time()-t0:.0f}s) | kept_pairs={summary['kept_pairs']}",
                     flush=True,
                 )
         finally:
@@ -625,6 +734,10 @@ async def run_synthesis(args: argparse.Namespace) -> dict[str, Any]:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Generate train-only Pre-2023 MIT/Apache-2.0 Korean UX Minimal Pairs & Style Hard-Negatives.")
     ap.add_argument("--mode", choices=["awkward", "hard-neg"], default="awkward")
+    ap.add_argument("--style-set", choices=["default", "targeted_short", "targeted_grammar"], default="default")
+    ap.add_argument("--min-len", type=int, default=14)
+    ap.add_argument("--max-len", type=int, default=110)
+    ap.add_argument("--min-en-words", type=int, default=4)
     ap.add_argument("--repos", type=Path, default=Path("eval/corpus/repos.yaml"))
     ap.add_argument("--clones", type=Path, default=Path(".private-data/clones"))
     ap.add_argument("--baseline-report", type=Path, default=Path(".private-data/corpus_v2/baseline/rules_baseline.json"))

@@ -1,7 +1,8 @@
-"""koux CLI: serve · check · eval · hook · install."""
+"""koux CLI: serve · check · eval · hook · install · gate."""
 
 import asyncio
 import json
+import time
 from pathlib import Path
 
 import typer
@@ -23,6 +24,8 @@ from koux.types import ComponentType, Tone
 from koux.ui.console import make_console
 
 app = typer.Typer(help="koux — 한국어 UX 라이팅 하네스", no_args_is_help=True, add_completion=False)
+gate_app = typer.Typer(help="Layer 4 경량 ONNX 인코더 게이트 모델 관리", no_args_is_help=True)
+app.add_typer(gate_app, name="gate")
 
 
 def build_engine(settings: Settings, project: ProjectConfig | None = None, *, quiet: bool = False) -> Engine:
@@ -33,11 +36,14 @@ def build_engine(settings: Settings, project: ProjectConfig | None = None, *, qu
         glossary = merge_glossary(glossary, over)
     level = "quiet" if quiet else settings.log_level
     recorder = Recorder(level, make_console(), settings.log_file)
+    from koux.gate_store import resolve_gate_model
+
     gate = None
-    if settings.gate_model is not None:
+    gate_path, _ = resolve_gate_model(settings)
+    if gate_path is not None:
         from koux.gate import load_gate
 
-        gate = load_gate(settings.gate_model)
+        gate = load_gate(gate_path)
     return Engine(adapter, glossary, settings, recorder, gate=gate)
 
 
@@ -503,6 +509,208 @@ def profile_cmd(
         con.print(f"[red]{escape(str(e))}[/]")
         raise typer.Exit(1)
     _print_profile(con, prof, root)
+
+
+@gate_app.command("status")
+def gate_status(
+    as_json: bool = typer.Option(False, "--json", help="상태 정보를 JSON으로 출력"),
+) -> None:
+    """활성 게이트 모델, ONNX 런타임 상태, 설치된 번들 목록을 보여 준다."""
+    from koux.gate_store import inspect_gate_bundle, list_installed_gates, onnx_runtime_status, resolve_gate_model
+
+    settings = load_settings()
+    rt = onnx_runtime_status()
+    active_path, source = resolve_gate_model(settings)
+    active_info = inspect_gate_bundle(active_path) if active_path is not None else None
+    installed = list_installed_gates(settings.home)
+
+    payload = {
+        "runtime": rt,
+        "threshold": settings.gate_threshold,
+        "active": {
+            "source": source,
+            "path": str(active_path) if active_path is not None else None,
+            "info": active_info,
+        },
+        "installed": installed,
+    }
+    if as_json:
+        typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+        return
+
+    con = make_console()
+    grid = Table.grid(padding=(0, 2))
+    rt_text = (
+        f"[green]준비됨[/] (onnxruntime {rt['packages']['onnxruntime']}, tokenizers {rt['packages']['tokenizers']})"
+        if rt["ready"]
+        else "[yellow]미설치[/] (`pip install 'koux[gate]'`)"
+    )
+    grid.add_row("ONNX 런타임", rt_text)
+    if active_path is not None and active_info is not None:
+        src_lbl = "KOUX_GATE_MODEL" if source == "config" else "~/.koux/models/active"
+        status_tag = "[green]유효[/]" if active_info["valid"] else f"[red]오류: {escape(str(active_info['error']))}[/]"
+        grid.add_row("활성 게이트", f"{escape(str(active_path))} ({src_lbl}) · {active_info['format']} · {active_info['size_mb']:.1f} MB · {status_tag}")
+    else:
+        grid.add_row("활성 게이트", "[dim]미설정 (LLM 직접 호출)[/]")
+    grid.add_row("임계값", f"{settings.gate_threshold:.2f} (KOUX_GATE_THRESHOLD)")
+    con.print(Panel(grid, title="koux gate status", title_align="left", box=box.ROUNDED, border_style="#8B5CF6", expand=False))
+
+    if installed:
+        tbl = Table(box=box.SIMPLE_HEAD, title=f"설치된 게이트 번들 · {settings.home / 'models'}", title_justify="left")
+        for col in ("이름", "상태", "형식", "모델 파일", "크기"):
+            tbl.add_column(col)
+        for item in installed:
+            state = "[green]활성[/]" if item["active"] else ("[dim]대기[/]" if item["valid"] else "[red]손상[/]")
+            tbl.add_row(escape(item["name"]), state, item["format"], escape(item.get("onnx_file") or "-"), f"{item['size_mb']:.1f} MB")
+        con.print(tbl)
+
+
+@gate_app.command("install")
+def gate_install(
+    source: str = typer.Argument(..., help="로컬 ONNX 디렉터리, .tar.gz/.zip 아카이브, 또는 HTTPS URL"),
+    name: str | None = typer.Option(None, "--name", "-n", help="설치 이름 (생략 시 소스 이름 사용)"),
+    sha256: str | None = typer.Option(None, "--sha256", help="선택적 SHA-256 해시 검증"),
+    no_activate: bool = typer.Option(False, "--no-activate", help="설치만 하고 활성 모델은 바꾸지 않음"),
+    include_fp32: bool = typer.Option(False, "--include-fp32", help="INT8 외에 FP32 model.onnx도 함께 복사"),
+) -> None:
+    """ONNX 게이트 모델 번들을 `~/.koux/models/`에 설치한다."""
+    from koux.gate_store import inspect_gate_bundle, install_gate_bundle
+
+    settings = load_settings()
+    con = make_console()
+    try:
+        with con.status("게이트 모델 설치 중…"):
+            bundle_name, target_dir = install_gate_bundle(
+                source,
+                settings.home,
+                name=name,
+                sha256=sha256,
+                activate=not no_activate,
+                include_fp32=include_fp32,
+            )
+    except Exception as exc:
+        con.print(f"[red]설치 실패: {escape(str(exc))}[/]")
+        raise typer.Exit(1)
+
+    info = inspect_gate_bundle(target_dir)
+    act_msg = "활성 게이트로 설정했어요." if not no_activate else "설치 완료 (--no-activate)."
+    con.print(f"[green]✓[/] {escape(bundle_name)} ({info['onnx_file']}, {info['size_mb']:.1f} MB) → {escape(str(target_dir))} · {act_msg}")
+
+
+@gate_app.command("use")
+def gate_use(
+    name: str = typer.Argument(..., help="활성화할 설치된 게이트 모델 이름"),
+) -> None:
+    """이미 설치된 게이트 모델 중 하나를 활성 모델로 전환한다."""
+    from koux.gate_store import set_active_gate
+
+    settings = load_settings()
+    con = make_console()
+    try:
+        target = set_active_gate(settings.home, name)
+    except Exception as exc:
+        con.print(f"[red]{escape(str(exc))}[/]")
+        raise typer.Exit(1)
+    con.print(f"[green]✓[/] 활성 게이트 전환: {escape(name)} ({escape(str(target))})")
+
+
+@gate_app.command("remove")
+def gate_remove(
+    name: str | None = typer.Argument(None, help="삭제할 모델 이름 (생략 시 현재 활성 모델)"),
+    remove_all: bool = typer.Option(False, "--all", help="설치된 모든 게이트 모델 삭제"),
+) -> None:
+    """설치된 게이트 모델을 삭제하고 비활성화한다."""
+    from koux.gate_store import remove_gate_bundle
+
+    settings = load_settings()
+    con = make_console()
+    try:
+        removed = remove_gate_bundle(settings.home, name, remove_all=remove_all)
+    except Exception as exc:
+        con.print(f"[red]{escape(str(exc))}[/]")
+        raise typer.Exit(1)
+    if not removed:
+        con.print("[yellow]삭제할 게이트 모델이 없어요.[/]")
+        return
+    con.print(f"[green]✓[/] 삭제 완료: {', '.join(escape(r) for r in removed)}")
+
+
+@gate_app.command("score")
+def gate_score(
+    text: str = typer.Argument(..., help="점수를 확인할 한국어 UI 문구"),
+    type_: ComponentType = typer.Option(ComponentType.GENERAL, "--type", "-t", help="컴포넌트 종류"),
+    tone: Tone = typer.Option(Tone.FRIENDLY, "--tone", help="목표 톤 (우회 규칙 판정용)"),
+    model_path: Path | None = typer.Option(None, "--model-path", help="직접 지정할 게이트 모델 경로"),
+    threshold: float | None = typer.Option(None, "--threshold", help="판정 임계값 (기본: KOUX_GATE_THRESHOLD)"),
+    as_json: bool = typer.Option(False, "--json", help="결과를 JSON으로 출력"),
+) -> None:
+    """문구 하나에 대해 Layer 3·우회 규칙·Layer 4 게이트 점수와 라우팅 판정을 즉시 확인한다."""
+    from koux.gate import detect_gate_bypass, load_gate
+    from koux.gate_store import resolve_gate_model
+    from koux.naturalness import detect_awkward
+
+    settings = load_settings()
+    thr = settings.gate_threshold if threshold is None else threshold
+    resolved_path = model_path
+    if resolved_path is None:
+        resolved_path, _ = resolve_gate_model(settings)
+    if resolved_path is None:
+        con = make_console()
+        con.print("[red]활성 게이트 모델이 없습니다. `koux gate install <경로>` 또는 `--model-path`로 지정하세요.[/]")
+        raise typer.Exit(1)
+
+    l3_hits = [h.kind for h in detect_awkward(text, type_)]
+    bypass = detect_gate_bypass(text, type_, tone)
+
+    t0 = time.perf_counter()
+    gate = load_gate(resolved_path)
+    load_ms = (time.perf_counter() - t0) * 1000.0
+    t1 = time.perf_counter()
+    score = gate.score_batch([(text, type_.value)])[0]
+    infer_ms = (time.perf_counter() - t1) * 1000.0
+
+    if l3_hits:
+        decision = "PASS_LLM"
+        route_reason = f"layer3:{','.join(l3_hits)}"
+    elif bypass:
+        decision = "PASS_LLM"
+        route_reason = f"bypass:{bypass}"
+    elif score >= thr:
+        decision = "PASS_LLM"
+        route_reason = f"gate>={thr:.2f}"
+    else:
+        decision = "SKIP_CLEAN"
+        route_reason = f"gate<{thr:.2f}"
+
+    result = {
+        "text": text,
+        "component_type": type_.value,
+        "tone": tone.value,
+        "score": round(score, 6),
+        "threshold": thr,
+        "layer3_hits": l3_hits,
+        "bypass": bypass,
+        "decision": decision,
+        "route_reason": route_reason,
+        "load_ms": round(load_ms, 2),
+        "infer_ms": round(infer_ms, 2),
+        "model_path": str(resolved_path),
+    }
+    if as_json:
+        typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
+        return
+
+    con = make_console()
+    verdict = "[bold yellow]LLM 검수 진행[/]" if decision == "PASS_LLM" else "[bold green]스킵 (자연스러움)[/]"
+    body = (
+        f"[dim]문구[/]     {escape(text)}\n"
+        f"[dim]점수[/]     {score:.4f} (임계값 {thr:.2f})\n"
+        f"[dim]Layer 3[/]  {escape(', '.join(l3_hits)) if l3_hits else '[dim]없음[/]'}\n"
+        f"[dim]우회 규칙[/] {escape(bypass) if bypass else '[dim]없음[/]'}\n"
+        f"[dim]판정[/]     {verdict} ({escape(route_reason)})\n"
+        f"[dim]지연[/]     추론 {infer_ms:.1f}ms · 로드 {load_ms:.0f}ms"
+    )
+    con.print(Panel(body, title=f"koux gate score · {type_.value} · {tone.value}", title_align="left", box=box.ROUNDED, border_style="#8B5CF6", expand=False))
 
 
 @app.command()

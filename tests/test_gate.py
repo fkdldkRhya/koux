@@ -171,3 +171,158 @@ def test_is_onnx_gate_path_and_load_gate_errors(tmp_path):
     with pytest.raises((FileNotFoundError, RuntimeError)):
         OnnxEncoderGate(onnx_dir)
 
+
+def _make_fake_onnx_bundle(bundle_dir, *, include_fp32: bool = True):
+    bundle_dir.mkdir(parents=True, exist_ok=True)
+    (bundle_dir / "model_int8.onnx").write_bytes(b"fake-int8-onnx-bytes")
+    if include_fp32:
+        (bundle_dir / "model.onnx").write_bytes(b"fake-fp32-onnx-bytes-larger")
+    (bundle_dir / "tokenizer.json").write_text('{"version":"1.0"}', encoding="utf-8")
+    (bundle_dir / "gate_meta.json").write_text(
+        '{"format":"onnx","onnx_file":"model_int8.onnx","max_len":160,"quantized":true}\n',
+        encoding="utf-8",
+    )
+    return bundle_dir
+
+
+def test_gate_store_install_dir_archive_sha256_switch_and_remove(tmp_path, settings):
+    import hashlib
+    import tarfile
+    import zipfile
+
+    from koux.gate_store import (
+        install_gate_bundle,
+        list_installed_gates,
+        remove_gate_bundle,
+        resolve_gate_model,
+        set_active_gate,
+    )
+
+    src_dir = _make_fake_onnx_bundle(tmp_path / "src_v4", include_fp32=True)
+    int8_sha = hashlib.sha256((src_dir / "model_int8.onnx").read_bytes()).hexdigest()
+
+    # 1) Install from local directory (default skips redundant FP32 model.onnx)
+    name, installed = install_gate_bundle(str(src_dir), settings.home, name="v4", sha256=int8_sha)
+    assert name == "v4"
+    assert (installed / "model_int8.onnx").is_file()
+    assert (installed / "tokenizer.json").is_file()
+    assert not (installed / "model.onnx").exists()
+
+    resolved, source = resolve_gate_model(settings)
+    assert source == "installed" and resolved == installed
+
+    # 2) Wrong SHA-256 must raise ValueError
+    with pytest.raises(ValueError, match="SHA-256"):
+        install_gate_bundle(str(src_dir), settings.home, name="bad_sha", sha256="0" * 64)
+
+    # 3) Install from .tar.gz archive (without activating)
+    tgz_path = tmp_path / "gate_v5.tar.gz"
+    with tarfile.open(tgz_path, "w:gz") as tf:
+        tf.add(src_dir, arcname="encoder_v5_onnx")
+    tgz_sha = hashlib.sha256(tgz_path.read_bytes()).hexdigest()
+    name2, installed2 = install_gate_bundle(str(tgz_path), settings.home, name="v5", sha256=tgz_sha, activate=False)
+    assert name2 == "v5" and (installed2 / "model_int8.onnx").is_file()
+
+    # Active should still be v4
+    assert resolve_gate_model(settings)[0] == installed
+
+    # 4) Install from .zip archive
+    zip_path = tmp_path / "gate_zip.zip"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        for p in src_dir.iterdir():
+            zf.write(p, arcname=f"nested/{p.name}")
+    name3, installed3 = install_gate_bundle(str(zip_path), settings.home, name="v6", activate=False)
+    assert name3 == "v6" and (installed3 / "tokenizer.json").is_file()
+
+    # 5) Switch active gate with set_active_gate
+    set_active_gate(settings.home, "v5")
+    assert resolve_gate_model(settings) == (installed2, "installed")
+
+    # Explicit settings.gate_model takes priority over installed active.txt
+    override_settings = settings.model_copy(update={"gate_model": src_dir})
+    assert resolve_gate_model(override_settings) == (src_dir, "config")
+
+    listed = list_installed_gates(settings.home)
+    assert [x["name"] for x in listed] == ["v4", "v5", "v6"]
+    assert [x["name"] for x in listed if x["active"]] == ["v5"]
+
+    # 6) Remove active gate clears active.txt
+    assert remove_gate_bundle(settings.home) == ["v5"]
+    assert resolve_gate_model(settings) == (None, "none")
+
+    # 7) Remove all
+    assert set(remove_gate_bundle(settings.home, remove_all=True)) == {"v4", "v6"}
+    assert list_installed_gates(settings.home) == []
+
+
+def test_gate_store_rejects_archive_path_traversal(tmp_path, settings):
+    import zipfile
+
+    from koux.gate_store import install_gate_bundle
+
+    evil_zip = tmp_path / "evil.zip"
+    with zipfile.ZipFile(evil_zip, "w") as zf:
+        zf.writestr("../escape.txt", "pwned")
+    with pytest.raises(ValueError, match="경로 탈출"):
+        install_gate_bundle(str(evil_zip), settings.home, name="evil")
+
+
+def test_cli_gate_commands(tmp_path, settings, monkeypatch):
+    import json
+
+    from typer.testing import CliRunner
+
+    import koux.cli as cli
+    import koux.gate as gate_mod
+
+    runner = CliRunner()
+    monkeypatch.setattr(cli, "Settings", lambda: settings)
+
+    # Initial status: no active gate
+    r0 = runner.invoke(cli.app, ["gate", "status", "--json"])
+    assert r0.exit_code == 0, r0.output
+    st0 = json.loads(r0.stdout)
+    assert st0["active"]["source"] == "none"
+    assert st0["installed"] == []
+
+    # Install local bundle via CLI
+    src_dir = _make_fake_onnx_bundle(tmp_path / "encoder_v4_onnx")
+    r1 = runner.invoke(cli.app, ["gate", "install", str(src_dir), "--name", "v4"])
+    assert r1.exit_code == 0, r1.output
+
+    # Status now reports active installed v4
+    r2 = runner.invoke(cli.app, ["gate", "status", "--json"])
+    assert r2.exit_code == 0, r2.output
+    st2 = json.loads(r2.stdout)
+    assert st2["active"]["source"] == "installed"
+    assert st2["active"]["info"]["valid"] is True
+    assert len(st2["installed"]) == 1 and st2["installed"][0]["name"] == "v4"
+
+    # Score via CLI using mocked load_gate
+    monkeypatch.setattr(
+        gate_mod,
+        "load_gate",
+        lambda path: FakeGate({"설정을 저장했어요.": 0.08, "요청하신 작업은 현재 진행이 어려워요.": 0.86}),
+    )
+    r_clean = runner.invoke(cli.app, ["gate", "score", "설정을 저장했어요.", "--type", "toast", "--json"])
+    assert r_clean.exit_code == 0, r_clean.output
+    d_clean = json.loads(r_clean.stdout)
+    assert d_clean["decision"] == "SKIP_CLEAN" and d_clean["score"] == 0.08
+
+    r_pass = runner.invoke(cli.app, ["gate", "score", "요청하신 작업은 현재 진행이 어려워요.", "--type", "error", "--json"])
+    assert r_pass.exit_code == 0, r_pass.output
+    d_pass = json.loads(r_pass.stdout)
+    assert d_pass["decision"] == "PASS_LLM" and d_pass["route_reason"].startswith("gate>=")
+
+    r_bypass = runner.invoke(cli.app, ["gate", "score", "인증에 실패하였습니다.", "--tone", "friendly", "--json"])
+    assert r_bypass.exit_code == 0, r_bypass.output
+    d_bypass = json.loads(r_bypass.stdout)
+    assert d_bypass["decision"] == "PASS_LLM" and d_bypass["bypass"] == "tone:friendly_formal_end"
+
+    # Remove via CLI
+    r_rm = runner.invoke(cli.app, ["gate", "remove", "v4"])
+    assert r_rm.exit_code == 0, r_rm.output
+    r_after = runner.invoke(cli.app, ["gate", "status", "--json"])
+    assert json.loads(r_after.stdout)["active"]["source"] == "none"
+
+
