@@ -128,6 +128,12 @@ _SENTENCE_ENDING = re.compile(
     r"(?:합니다|해요|세요|시오|습니다|니다|어요|아요|돼요|네요|까요|군요|됩니다|입니다|없습니다|있습니다|다|요|까)[.!?]?$"
 )
 _LABEL_COMPONENTS = frozenset({ComponentType.LABEL.value, ComponentType.PLACEHOLDER.value, ComponentType.AUTO.value})
+_PH_TOKEN = re.compile(r"__PH_\d+__|\$\{[^}]+\}|\{[A-Za-z_][A-Za-z0-9_.]*\}|%[sdif]")
+_AI_DASH = re.compile(r"(?<=\S)(?:\s*—\s*|\s+–\s+)(?=\S)")
+_AI_QUOTE = re.compile(r"「([^」]{1,40})」|『([^』]{1,40})』|〈([^〉]{1,40})〉|《([^》]{1,40})》|«([^»]{1,40})»|‹([^›]{1,40})›")
+_LAW_NAME = re.compile(r"(?:법|법률|시행령|시행규칙|조례|규정)$")
+_SPACED_MIDDOT = re.compile(r"\s+·\s+")
+_CLAUSE_END = re.compile(r"(?:합니다|해요|세요|습니다|니다|어요|아요|돼요|됩니다|입니다|없습니다|있습니다|다|요|됨|함|가능|없음)[.!?]?$")
 
 
 def _is_short_label(text: str, comp: str) -> bool:
@@ -137,8 +143,53 @@ def _is_short_label(text: str, comp: str) -> bool:
     return not _SENTENCE_ENDING.search(s)
 
 
+def _detect_ai_punctuation(text: str) -> list[AwkwardMatch]:
+    """AI 생성 문구에서 흔한 줄표(—/–)·꺾쇠/낫표(「」 등)·남발된 가운뎃점(·)을 탐지한다.
+
+    법령명(「개인정보 보호법」), 숫자·변수 범위(1–5, {from}–{to}), 단독 빈값(—),
+    짧은 2명사 병렬(승인자·시각), 플레이스홀더 기반 UI 상태·지표 배지는 제외한다.
+    """
+    out: list[AwkwardMatch] = []
+    if _AI_DASH.search(text):
+        out.append(AwkwardMatch(
+            token="—",
+            kind="ai_punctuation",
+            guidance="AI체 줄표(—/–) → 괄호·쉼표·콜론(:) 또는 문장 분리로 자연스럽게 풀기",
+        ))
+    seen_q: set[str] = set()
+    for m in _AI_QUOTE.finditer(text):
+        inner = next(g for g in m.groups() if g is not None).strip()
+        if not inner or _LAW_NAME.search(inner):
+            continue
+        tok = m.group(0)
+        if tok not in seen_q:
+            seen_q.add(tok)
+            out.append(AwkwardMatch(
+                token=tok,
+                kind="ai_punctuation",
+                guidance="AI체 꺾쇠/낫표 → 안쪽 이름은 유지하고 작은따옴표('...')나 일반 표기로 바꾸기",
+            ))
+    parts = [p.strip() for p in _SPACED_MIDDOT.split(text) if p.strip()]
+    if len(parts) >= 2:
+        all_ph_chips = all(_PH_TOKEN.search(p) and len(p.split()) <= 3 and not _CLAUSE_END.search(p) for p in parts)
+        short_pair = len(parts) == 2 and all(len(p.split()) == 1 and len(p) <= 8 for p in parts) and not _SENTENCE_ENDING.search(text.strip())
+        if not all_ph_chips and not short_pair:
+            out.append(AwkwardMatch(
+                token=" · ",
+                kind="ai_punctuation",
+                guidance="AI체 가운뎃점(·) 나열 → 항목·내용을 빠짐없이 살려 쉼표(,)·슬래시(/)·문장 분리로 자연스럽게 풀기",
+            ))
+    elif text.count("·") >= 3:
+        out.append(AwkwardMatch(
+            token="·",
+            kind="ai_punctuation",
+            guidance="과도한 가운뎃점(·) 연속 나열 → 항목을 유지하면서 쉼표(,) 등으로 자연스럽게 정리",
+        ))
+    return out
+
+
 def detect_awkward(text: str, component_type: ComponentType | str = ComponentType.GENERAL) -> list[AwkwardMatch]:
-    """원문에서 어색한 한국어 조어·비관용적 풀이 조각을 찾는다."""
+    """원문에서 어색한 한국어 조어·비관용적 풀이·AI체 문장부호를 찾는다."""
     comp = component_type.value if isinstance(component_type, ComponentType) else str(component_type)
     is_api_doc = comp == ComponentType.API_DOC.value
     allow_label = is_api_doc or _is_short_label(text, comp)
@@ -161,6 +212,10 @@ def detect_awkward(text: str, component_type: ComponentType | str = ComponentTyp
             seen_tokens.add(tok)
             occupied.append((s, e))
             matches.append(AwkwardMatch(token=tok, kind=kind, guidance=guidance))
+    for m in _detect_ai_punctuation(text):
+        if m.token not in seen_tokens:
+            seen_tokens.add(m.token)
+            matches.append(m)
     return matches
 
 
@@ -169,7 +224,7 @@ def format_hint(text: str, component_type: ComponentType | str = ComponentType.G
     matches = detect_awkward(text, component_type)
     if not matches:
         return None
-    parts = [f"'{m.token}'({m.guidance})" for m in matches[:3]]
+    parts = [f"'{m.token}'({m.guidance})" for m in matches[:4]]
     return "의심 표현 검토: " + "; ".join(parts)
 
 

@@ -120,9 +120,9 @@ def _extra_guidance_block(glossary: Glossary, items: list[MaskedItem]) -> str:
         c = glossary.api_doc
         lines.append(f"- api_doc: {c.description}\n  좋은 예: {' / '.join(c.good)}\n  나쁜 예: {' / '.join(c.bad)}")
     if any(i.hint for i in items):
-        lines.append("- 항목에 hint가 있으면 지적된 어색한 조어·풀이를 정착된 표현으로 고치세요. 단 원문에 있는 괄호 코드·조건·핵심 정보·동작 구분은 보존하고, 원문에 없는 코드는 절대 덧붙이지 마세요.")
+        lines.append("- 항목에 hint가 있으면 지적된 어색한 조어·풀이·AI체 기호(—, 「」, 남발된 ·)를 자연스러운 한국어로 고치세요. 단 원문에 있는 괄호 코드·조건·핵심 정보·고유명사·동작 구분은 보존하고, 원문에 없는 코드는 절대 덧붙이지 마세요.")
     if any(i.identifier for i in items):
-        lines.append("- 항목에 identifier가 있으면 그 식별자가 가리키는 대상과 타입(예: boolean=여부, number=수량·금액, array=목록)을 유지하세요.")
+        lines.append("- 항목에 identifier가 있으면 그 식별자가 가리키는 대상과 타입(예: boolean=여부, number=수량·금액, array=목록)을 유지하세요. 단 식별자 이름이나 (boolean)/(number)/(array) 같은 타입 표기를 수정문에 직접 적지 마세요.")
     return ("추가 안내:\n" + "\n".join(lines) + "\n\n") if lines else ""
 
 

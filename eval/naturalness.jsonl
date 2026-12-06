@@ -29,7 +29,7 @@
 {"id": "n29", "text": "임시 저장", "component_type": "button", "tone": "b2b", "label": "keep", "expected": "임시 저장"}
 {"id": "n30", "text": "표시 단위", "component_type": "label", "tone": "b2b", "label": "keep", "expected": "표시 단위"}
 {"id": "n31", "text": "결재를 사용하지 않는 문서 종류입니다.", "component_type": "error", "tone": "b2b", "label": "keep", "expected": "결재를 사용하지 않는 문서 종류입니다."}
-{"id": "n32", "text": "반복 사양으로 연결한 품목입니다. 「연결 해제」로 해제하세요.", "component_type": "general", "tone": "b2b", "label": "keep", "expected": "반복 사양으로 연결한 품목입니다. 「연결 해제」로 해제하세요."}
+{"id": "n32", "text": "반복 사양으로 연결한 품목입니다. 「연결 해제」로 해제하세요.", "component_type": "general", "tone": "b2b", "label": "change", "expected": "반복 사양으로 연결한 품목입니다. '연결 해제'로 해제하세요."}
 {"id": "n33", "text": "협의 승인(승인자·시각을 남김)", "component_type": "api_doc", "tone": "b2b", "label": "keep", "expected": "협의 승인(승인자·시각을 남김)", "identifier": "costDealApprove.summary"}
 {"id": "n34", "text": "변경 사항을 적용하지 않고 닫을까요?", "component_type": "modal_title", "tone": "friendly", "label": "keep", "expected": "변경 사항을 적용하지 않고 닫을까요?"}
 {"id": "n35", "text": "사양서의 모델을 찾을 수 없습니다.", "component_type": "error", "tone": "b2b", "label": "keep", "expected": "사양서의 모델을 찾을 수 없습니다."}

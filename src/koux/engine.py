@@ -62,10 +62,21 @@ def _particle_only_edit(original: str, polished: str) -> bool:
 
 
 _PAREN = re.compile(r"\(([^()]*[가-힣A-Za-z0-9][^()]*)\)")
-_QUOTED = re.compile(r"「([^」]+)」")
+_QUOTED = re.compile(r"「([^」]+)」|『([^』]+)』|〈([^〉]+)〉|《([^》]+)》|«([^»]+)»|‹([^›]+)›")
 _NEGATION_ORIG = re.compile(r"않|없|못하|못해|못 |아니|불가|금지|말고|(?:^|\s)안\s")
 _NEGATION_POL = re.compile(r"않|없|못하|못해|못 |아니|불가|금지|말고|(?:^|\s)안\s|미등록|미입력|미포함|제외")
 _CODE_TOKEN = re.compile(r"(?<![A-Za-z0-9])(?:[A-Z]{1,4}\d[A-Z0-9_-]*|\d+[A-Za-z]+|[A-Z]{2,}[A-Z0-9_-]*)(?![A-Za-z0-9])")
+_TECH_CODE = re.compile(r"(?<![A-Za-z0-9])(?:[A-Z]{2,}/[A-Z]{2,}|[A-Z]{2,}_[A-Z0-9_]+)(?![A-Za-z0-9])")
+_PROPER_EN = re.compile(r"(?<![A-Za-z0-9_])([A-Z][a-z]{2,}(?:[A-Z][a-z0-9]+)*)(?![A-Za-z0-9_])")
+_GENERIC_EN = frozenset({
+    "Error", "Success", "Cancel", "Save", "File", "User", "Admin", "Server", "System",
+    "Email", "Password", "Button", "Page", "List", "Item", "Data", "Status", "Result",
+    "Message", "Warning", "Notice", "Alert", "Modal", "Toast", "Label", "Setting", "Settings",
+    "Profile", "Account", "Login", "Logout", "Search", "Filter", "Update", "Create", "Delete",
+    "Input", "Output", "Check", "Confirm", "Close", "Open", "Next", "Back", "Start", "Stop",
+    "Loading", "Required", "Optional", "True", "False", "Null", "None", "String", "Number",
+    "Boolean", "Array", "Object", "Date", "Time", "Type", "Name", "Value", "Title", "Description",
+})
 _KO_WORD = re.compile(r"[가-힣]{2,}")
 _KO_PARTICLE = re.compile(r"(?:으로|에서|에게|까지|부터|이나|이랑|으면|면|을|를|이|가|은|는|에|의|로|와|과|도|만)$")
 _SCOPE_PAREN = re.compile(r"^(?:통째로|한꺼번에|전체|일괄|모두)$")
@@ -79,6 +90,8 @@ _PAREN_STOP = frozenset({"있음", "없음", "없으면", "있으면", "글자",
 _SPACED_MIDDOT = re.compile(r"\s+·\s+")
 _SENTENCE_END = re.compile(r"(?:습니다|니다|해요|세요|어요|아요)[.!?]?$")
 _NOMINAL_END = re.compile(r"(?:없음|불가|가능|됨|함)[.!?]?$")
+_TRUE_TRANSLATIONESE = re.compile(r"당신의|귀하의|에 의해|에 대한|하는 데 사용|제공되었|수행되었|처리되었|완료되었|될 수 없|될 수 있|존재하지")
+_ID_TYPE_TAG = re.compile(r"\(\s*(?:boolean|number|integer|string|array|object|null|enum)\s*\)", re.IGNORECASE)
 _SYNONYMS: dict[str, tuple[str, ...]] = {
     "이름": ("이름", "명", "라벨", "명칭"),
     "시각": ("시각", "시간", "일시"),
@@ -107,11 +120,20 @@ def _stem_count(stem: str, squashed_text: str) -> int:
     return sum(squashed_text.count(cand) for cand in _SYNONYMS.get(stem, (stem,)))
 
 
+def _quoted_inners(text: str) -> list[str]:
+    out: list[str] = []
+    for m in _QUOTED.finditer(text):
+        inner = next((g for g in m.groups() if g is not None), "").strip()
+        if inner:
+            out.append(inner)
+    return out
+
+
 def _info_dropped(original: str, polished: str) -> str | None:
     """수정안이 원문 핵심 정보를 지웠으면 그 조각을 돌려준다.
 
-    괄호 안 코드 토큰·범위 표지·내용어·짧은 수치/단위 괄호, 「화면 이름」,
-    부정, 대체 조건, 범위 한정어('~만'), 독립 열거(' · ') 보존을 함께 확인한다.
+    괄호 안 코드 토큰·범위 표지·내용어·짧은 수치/단위 괄호, 꺾쇠/낫표 안 이름,
+    영문 고유명사, 부정, 대체 조건, 범위 한정어('~만'), 열거 항목 보존을 함께 확인한다.
     """
     orig_sq = _squash(original)
     pol_sq = _squash(polished)
@@ -155,11 +177,19 @@ def _info_dropped(original: str, polished: str) -> str | None:
                 if (not inner_stems or len(pol_parens) < len(orig_parens)) and inner_sq not in pol_sq_lower:
                     return paren
 
-    pol_quoted = {_squash(q) for q in _QUOTED.findall(polished)}
-    for name in _QUOTED.findall(original):
+    pol_quoted = {_squash(q) for q in _quoted_inners(polished)}
+    for name in _quoted_inners(original):
         sq = _squash(name)
         if (pol_quoted and sq not in pol_quoted) or (not pol_quoted and sq not in pol_sq):
-            return f"「{name}」"
+            return name
+    for m in _PROPER_EN.finditer(original):
+        word = m.group(1)
+        if word not in _GENERIC_EN and word.lower() not in pol_sq_lower:
+            return word
+    for m in _TECH_CODE.finditer(original):
+        code = m.group(0)
+        if code.upper() not in pol_sq.upper():
+            return code
     if _NEGATION_ORIG.search(original) and not _NEGATION_POL.search(polished):
         return _NEGATION_ORIG.search(original).group().strip()
     if m := _COND_ORIG.search(original):
@@ -171,10 +201,15 @@ def _info_dropped(original: str, polished: str) -> str | None:
             return tok
     if "통째로" in main_text and not _SCOPE_MARKER.search(polished):
         return "통째로"
-    middot_parts = _SPACED_MIDDOT.split(original)
+    middot_parts = [p.strip() for p in _SPACED_MIDDOT.split(original) if p.strip()]
     if len(middot_parts) >= 3 and sum(1 for p in middot_parts if len(p.split()) >= 2) >= 2:
-        if polished.count("·") < len(middot_parts) - 1:
-            return "·"
+        # AI체 ' · '를 쉼표·문장 분리로 푸는 것은 허용하되, 열거 항목 자체가 통째로 사라지는 것은 차단
+        part_stem_sets = [{s for s in _ko_stems(p) if s not in _PAREN_STOP} for p in middot_parts]
+        for idx, (part, stems) in enumerate(zip(middot_parts, part_stem_sets)):
+            others = set().union(*(s for j, s in enumerate(part_stem_sets) if j != idx))
+            check = (stems - others) or stems
+            if check and not any(_stem_present(s, pol_sq) for s in check):
+                return part
     return None
 
 
@@ -200,6 +235,23 @@ def _hallucinated_code(original: str, polished: str) -> str | None:
         for code in _CODE_TOKEN.findall(m.group(1)):
             if code.upper() not in orig_upper:
                 return m.group(0)
+    return None
+
+
+def _leaked_identifier(original: str, polished: str, identifier: str | None) -> str | None:
+    """참고용 identifier 이름이나 타입 표기((number)/(boolean) 등)가 수정문에 직접 누출됐는지 검사한다."""
+    if not identifier:
+        return None
+    orig_lower = original.lower()
+    if m := _ID_TYPE_TAG.search(polished):
+        tag = m.group(0)
+        if tag.lower() not in orig_lower:
+            return tag
+    raw_name = _ID_TYPE_TAG.sub("", identifier).strip().split(".")[-1]
+    if len(raw_name) >= 3 and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", raw_name):
+        pat = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(raw_name)}(?![A-Za-z0-9_])")
+        if pat.search(polished) and not pat.search(original):
+            return raw_name
     return None
 
 
@@ -326,9 +378,17 @@ class Engine:
                     and bool(_SENTENCE_END.search(w.item.text.strip()))
                     and bool(_NOMINAL_END.search(w.outcome.polished.strip()))
                 )
+                unjustified_shrink = (
+                    shrunk_sentence
+                    and rule in {"0", "1", "2", None}
+                    and not _TRUE_TRANSLATIONESE.search(w.item.text)
+                    and not fixes_avoid
+                    and not fixes_awkward
+                )
                 should_revert = (
                     rule == "5"
-                    or (rule == "0" and (similar_enough or shrunk_sentence) and not fixes_avoid and not fixes_awkward)
+                    or unjustified_shrink
+                    or (rule == "0" and similar_enough and not fixes_avoid and not fixes_awkward)
                 )
                 if should_revert:
                     proposed, component = w.outcome.polished, w.outcome.component_type
@@ -394,6 +454,8 @@ class Engine:
                             notes[w.item.id] = f"원문의 '{src_term}'을(를) 다른 동작인 '{dst_term}'(으)로 바꾸지 마세요."
                         elif kind == "code_added":
                             notes[w.item.id] = f"원문에 없는 코드 '{detail}'를 덧붙이지 마세요."
+                        elif kind == "id_leaked":
+                            notes[w.item.id] = f"identifier 이름이나 타입 표기('{detail}')는 참고용이므로 수정문에 직접 쓰지 마세요."
                         else:
                             notes[w.item.id] = _NOTE[kind]
                         failed.append(w)
@@ -403,7 +465,7 @@ class Engine:
                 return
         with trace.step("fallback", ids=[w.item.id for w in pending]):
             for w in pending:
-                if (w.error or "").startswith(("term_dropped", "info_dropped", "concept_conflated", "code_added")):  # 용어·정보·동작을 지킬 수정안이 없으면 원문 유지: 검수한 결과다(미검수 아님)
+                if (w.error or "").startswith(("term_dropped", "info_dropped", "concept_conflated", "code_added", "id_leaked")):  # 용어·정보·동작을 지킬 수정안이 없으면 원문 유지: 검수한 결과다(미검수 아님)
                     w.finish(w.masked, False, "", None)
                 else:
                     w.fallback(w.error or "unknown")
@@ -435,6 +497,8 @@ class Engine:
             return f"concept_conflated: {pair[0]}->{pair[1]}"
         if added := _hallucinated_code(w.masked, polished):
             return f"code_added: {added}"
+        if leaked := _leaked_identifier(w.masked, polished, w.item.identifier):
+            return f"id_leaked: {leaked}"
         if lost := _info_dropped(w.masked, polished):
             return f"info_dropped: {lost}"
         w.finish(polished, True, str(row.get("reason") or ""), component)

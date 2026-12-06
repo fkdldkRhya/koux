@@ -54,7 +54,7 @@ def test_detect_awkward_hint_wording_preserves_domain():
     ("적용하지 않고 닫기", ComponentType.BUTTON),
     ("가져온 사양서의 모델 줄 수", ComponentType.API_DOC),
     ("끝 수량이 시작 수량보다 커야 합니다.", ComponentType.ERROR),
-    ("아래 칸에 입력하고 「질문하기」를 누르세요.", ComponentType.GENERAL),
+    ("아래 칸에 입력하고 '질문하기'를 누르세요.", ComponentType.GENERAL),
     ("보이는 항목만 내보내기", ComponentType.BUTTON),
     ("결재 차례", ComponentType.LABEL),
     ("담당자 목록 전체 교체(B03)", ComponentType.API_DOC),
@@ -229,12 +229,12 @@ def test_p0_info_guards_paren_dup_middot_and_mothae():
     assert _info_dropped("수주 합계 = 원화 금액 + Tool 비용(금액 칸)", "수주 합계 = 원화 금액 + Tool 비용(금액 필드)") is None
     # 2) '못해' 부정 누락 차단
     assert _info_dropped("공정을 찾지 못해 뺀 줄 수", "공정을 찾아 뺀 줄 수") == "못해"
-    # 3) 3항 이상 다어절 ' · ' 독립 열거를 문장으로 합치면 차단, 기호 유지나 2항 표기 정리는 허용
+    # 3) 3항 이상 ' · ' 열거를 쉼표·문장으로 풀어내는 것은 허용하되, 항목 자체를 통째로 빼면 차단
     orig_list = "다른 수주와 함께 투입한 재투입 · R 카드가 이미 공정에 들어감 · 재투입 사양서가 이미 확정됨"
-    bad_merged = "다른 수주와 함께 투입한 재투입·R 카드가 이미 공정에 들어갔고, 재투입 사양서가 이미 확정됨"
-    good_kept = "다른 수주와 함께 투입한 재투입 · R 카드가 이미 공정에 진입 · 재투입 사양서가 이미 확정됨"
-    assert _info_dropped(orig_list, bad_merged) == "·"
-    assert _info_dropped(orig_list, good_kept) is None
+    bad_dropped = "다른 수주와 함께 투입한 재투입, R 카드가 이미 공정에 들어감"
+    good_comma = "다른 수주와 함께 투입한 재투입, R 카드가 이미 공정에 들어감, 재투입 사양서가 이미 확정됨"
+    assert _info_dropped(orig_list, bad_dropped) is not None
+    assert _info_dropped(orig_list, good_comma) is None
     assert _info_dropped("파일 · 폴더 선택", "파일·폴더 선택") is None
     # 4) '금액 칸' 힌트는 앞 단어를 살리도록 안내
     h_amt = format_hint("수주 합계 = 원화 금액 + Tool 비용(금액 칸)", ComponentType.API_DOC)
@@ -298,16 +298,87 @@ async def test_p0_verify_rule5_and_sentence_shrink_revert(settings, glossary):
     )
     assert not outs5[0].changed and outs5[0].verify_rule == "5"
 
-    # sentence=sentence 프로젝트에서 문장→명사형 축약이 rule 0이면 유사도 0.8 미만이어도 복구한다
-    eng0 = Engine(
-        FakeAdapter([reply("변경 기록 없음"), json.dumps({"rules": {"1": 0}})]),
+    # sentence=sentence 프로젝트에서 문장→명사형 축약이 rule 0 또는 번역투 오판 rule 1이면 복구한다
+    for vrule, orig, shrunk in [
+        (0, "변경 기록이 없습니다", "변경 기록 없음"),
+        (1, "원판은 최대 5개까지 선택할 수 있습니다.", "원판 최대 5개 선택 가능"),
+    ]:
+        eng0 = Engine(
+            FakeAdapter([reply(shrunk), json.dumps({"rules": {"1": vrule}})]),
+            glossary,
+            settings,
+        )
+        outs0, _ = await eng0.run(
+            [CopyItem(id="1", text=orig)],
+            Tone.B2B,
+            overrides={"project": {"guidance": ["완결된 문장 문구는 명사형 대신 서술형 문장 그대로 유지한다."]}},
+        )
+        assert not outs0[0].changed and outs0[0].polished == orig
+
+
+@pytest.mark.parametrize("text", [
+    "3D 메시를 만드는 중입니다 — 2D와 주행은 지금 쓸 수 있습니다.",
+    "절곡 (기본 — 단가표 우선 적용)",
+    "반복 사양으로 연결한 품목입니다. 「연결 해제」로 해제하세요.",
+    "먼저 《사용 시 유의사항》을 읽고 동의해 주세요.",
+    "비밀번호 · 프로필 · 보안 설정은 drvalue IAM에서 관리합니다.",
+    "투입일 폭은 115 로 레거시(100)와 다르다 · 업데이트는 레거시 180 그대로",
+    "가스 · 소재 단가",
+    "불량 유형·발생공정·외주처·담당자",
+])
+def test_detect_ai_punctuation_catches_dashes_quotes_and_middot(text):
+    kinds = {m.kind for m in detect_awkward(text, ComponentType.GENERAL)}
+    assert "ai_punctuation" in kinds
+
+
+@pytest.mark.parametrize("text", [
+    "디알밸류는 「개인정보 보호법」 등 관계 법령을 준수합니다.",
+    "「전기통신사업법」에 따른 기간통신사업자",
+    "{from}–{to} / 총 {total}건",
+    "__PH_0__–__PH_1__ / 총 __PH_2__건",
+    "—(작업이 삭제됨)",
+    "{month}월 ›",
+    "협의 승인(승인자·시각을 남김)",
+    "초안 · 저장됨",
+    "표준값 유지 {standardCount}종 · 사용자 수정 {modifiedCount}종 · 검토 필요 {laterCount}",
+    "지상 __PH_0__층 · __PH_1__㎡",
+])
+def test_detect_ai_punctuation_ignores_legitimate_symbols(text):
+    assert [m for m in detect_awkward(text, ComponentType.GENERAL) if m.kind == "ai_punctuation"] == []
+
+
+async def test_leaked_identifier_and_proper_noun_guards(settings, glossary):
+    from koux.engine import _leaked_identifier
+
+    assert _leaked_identifier("저장 뒤 회사 정보 줄 버전", "저장 시 회사 정보 버전(number)", "version (number)") == "(number)"
+    assert _leaked_identifier("금 조건 단가가 있다", "usesGold: 금 조건 단가가 있습니다", "usesGold") == "usesGold"
+    assert _leaked_identifier("원 카드 id", "원 카드 ID", "cardId") is None
+
+    # 고유명사(Bori) 삭제 및 기술 코드(KIT/PNL 등) 변형 차단, 일반 영문(Error) 허용
+    assert _info_dropped("오늘 회사의 Bori 질문 한도를 넘었습니다.", "오늘 질문 한도를 초과했습니다.") == "Bori"
+    assert _info_dropped("오늘 회사의 Bori 질문 한도를 넘었습니다.", "오늘 Bori 질문 한도를 초과했습니다.") is None
+    assert _info_dropped("Error가 발생했습니다.", "오류가 발생했습니다.") is None
+    assert _info_dropped("PCS/KIT·KIT/PNL·PNL/STH·PCS/STH 모두 0", "PCS/KIT, PNL/PNL, STH/PCS 모두 0") == "KIT/PNL"
+    assert _info_dropped("PCS/KIT·KIT/PNL·PNL/STH·PCS/STH 모두 0", "PCS/KIT, KIT/PNL, PNL/STH, PCS/STH 모두 0") is None
+
+    # 꺾쇠/낫표를 작은따옴표로 벗기면 통과하되 안쪽 이름 자체를 지우면 차단
+    assert _info_dropped("「연결 해제」로 해제하세요.", "'연결 해제'로 해제하세요.") is None
+    assert _info_dropped("《사용 시 유의사항》을 읽고 동의하세요.", "'사용 시 유의사항'을 읽고 동의하세요.") is None
+    assert _info_dropped("《사용 시 유의사항》을 읽고 동의하세요.", "내용을 읽고 동의하세요.") == "사용 시 유의사항"
+
+    # 엔진이 identifier/타입 누출을 감지해 재요청 후 교정한다
+    settings.max_repair = 1
+    settings.verify = False
+    eng = Engine(
+        FakeAdapter([reply("저장 후 회사 정보 버전(number)"), reply("저장 후 회사 정보 버전")]),
         glossary,
         settings,
     )
-    outs0, _ = await eng0.run(
-        [CopyItem(id="1", text="변경 기록이 없습니다")],
+    outs, _ = await eng.run(
+        [CopyItem(id="1", text="저장 뒤 회사 정보 줄 버전", component_type=ComponentType.API_DOC, identifier="version (number)")],
         Tone.B2B,
-        overrides={"project": {"guidance": ["완결된 문장 문구는 명사형 대신 서술형 문장 그대로 유지한다."]}},
     )
-    assert not outs0[0].changed and outs0[0].polished == "변경 기록이 없습니다"
+    assert "수정문에 직접 쓰지 마세요" in eng.adapter.calls[1][-1]["content"]
+    assert outs[0].changed and outs[0].polished == "저장 후 회사 정보 버전"
+
 

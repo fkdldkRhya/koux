@@ -330,6 +330,7 @@ def _print_profile(con, prof: dict, root: Path) -> None:
             "missing_predicate": "서술어 누락",
             "ambiguous_adnominal": "모호한 관형어",
             "everyday_for_term": "일상어 치환",
+            "ai_punctuation": "AI체 기호(—·「」)",
         }
         detail = ", ".join(f"{awk_label.get(k, k)} {v}건" for k, v in sorted(awk.items(), key=lambda kv: -kv[1]))
         con.print(f"어색한 조어 패턴 {sum(awk.values())}건: {detail}")
