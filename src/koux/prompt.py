@@ -31,12 +31,20 @@ def _component_block(glossary: Glossary) -> str:
     return "\n".join(lines)
 
 
+_UI_ENDING_GUIDANCE = ("확인 질문은", "요청·안내는", "완결된 문장 문구는", "세 단어 이상 문구도", "이 프로젝트는 주로", "이 프로젝트는 합쇼체", "이 프로젝트는 해요체", "이 프로젝트는 격식체")
+
+
+def _prefers_sentence(glossary: Glossary) -> bool:
+    p = glossary.project
+    return bool(p and any("서술형 문장 그대로 유지" in g or "명사형으로 줄이지" in g for g in p.guidance))
+
+
 def _examples_block(glossary: Glossary, items: list[MaskedItem], tone: Tone, max_examples: int) -> str:
     wanted = {i.component_type.value for i in items}
-    if any(i.hint for i in items):
-        wanted.add(ComponentType.API_DOC.value)
     auto = ComponentType.AUTO.value in wanted
     usable = [e for e in glossary.examples if e.tone in (None, tone.value)]
+    if _prefers_sentence(glossary):
+        usable = [e for e in usable if "명사형 종결" not in e.reason and e.good != "데이터 없음"]
 
     def score(e) -> int:
         s = 0
@@ -64,24 +72,28 @@ def _system(glossary: Glossary) -> str:
     return _template("system.md").substitute(tone_block=tone_block, component_block=_component_block(glossary))
 
 
-def _project_block(glossary: Glossary) -> str:
+def _project_block(glossary: Glossary, *, api_doc_only: bool = False) -> str:
     """프로젝트 규칙은 사용자 메시지 앞부분에: 시스템 프롬프트는 고정으로 둬서 KV 캐시를 계속 쓴다."""
     p = glossary.project
-    if not p or not (p.terms or p.avoid or p.guidance or p.samples):
+    if not p:
+        return ""
+    guidance = [g for g in p.guidance if not (api_doc_only and g.startswith(_UI_ENDING_GUIDANCE))]
+    samples = [] if api_doc_only else p.samples
+    if not (p.terms or p.avoid or guidance or samples):
         return ""
     lines = ["프로젝트 규칙 (판단 순서: 보호 용어 지키기 → 객관적 문제 고치기 → 프로젝트 관례 → 기본 가이드):"]
     if p.terms:
         lines.append("- 바꾸지 말 용어: " + ", ".join(p.terms))
     for bad, good in p.avoid.items():
         lines.append(f"- 금지어 '{bad}' → '{good}' (금지어를 대체어로 바꾸는 것은 고칠 이유다)")
-    lines += [f"- {g}" for g in p.guidance]
-    if p.samples:
-        lines.append("- 이 프로젝트의 기존 문구 예: " + " / ".join(p.samples))
+    lines += [f"- {g}" for g in guidance]
+    if samples:
+        lines.append("- 이 프로젝트의 기존 문구 예: " + " / ".join(samples))
     return "\n".join(lines) + "\n\n"
 
 
 def build_verify_messages(edits: list[tuple[MaskedItem, str, str]], tone: Tone, glossary: Glossary) -> list[dict]:
-    """고친 문구 재확인: 같은 시스템 프롬프트로 원문·수정안·이유를 보여 주고 원문이 어긴 기준 번호를 묻는다."""
+    """고친 문구 재확인: 같은 시스템 프롬프트로 원문·수정안·이유를 대조해 위반 기준(0~5)을 묻는다."""
     review = [
         {
             "id": i.id, "component_type": i.component_type.value, "original": i.text, "polished": p, "reason": why,
@@ -93,10 +105,11 @@ def build_verify_messages(edits: list[tuple[MaskedItem, str, str]], tone: Tone, 
     user = _template("verify.md").substitute(
         tone_label=glossary.tones[tone.value].label, tone_name=tone.value, review_json=json.dumps(review, ensure_ascii=False),
     )
-    prefix = ""
+    all_api_doc = bool(edits) and all(i.component_type == ComponentType.API_DOC for i, _, _ in edits)
+    prefix = _project_block(glossary, api_doc_only=all_api_doc)
     if glossary.api_doc and any(i.component_type == ComponentType.API_DOC for i, _, _ in edits):
         c = glossary.api_doc
-        prefix = f"참고 컴포넌트:\n- api_doc: {c.description}\n\n"
+        prefix += f"참고 컴포넌트:\n- api_doc: {c.description}\n\n"
     return [{"role": "system", "content": _system(glossary)}, {"role": "user", "content": prefix + user}]
 
 
@@ -109,7 +122,7 @@ def _extra_guidance_block(glossary: Glossary, items: list[MaskedItem]) -> str:
     if any(i.hint for i in items):
         lines.append("- 항목에 hint가 있으면 지적된 어색한 조어·풀이를 정착된 표현으로 고치세요. 단 원문에 있는 괄호 코드·조건·핵심 정보·동작 구분은 보존하고, 원문에 없는 코드는 절대 덧붙이지 마세요.")
     if any(i.identifier for i in items):
-        lines.append("- 항목에 identifier가 있으면 그 식별자가 가리키는 실제 대상을 유지하세요.")
+        lines.append("- 항목에 identifier가 있으면 그 식별자가 가리키는 대상과 타입(예: boolean=여부, number=수량·금액, array=목록)을 유지하세요.")
     return ("추가 안내:\n" + "\n".join(lines) + "\n\n") if lines else ""
 
 
@@ -139,4 +152,5 @@ def build_messages(
         examples_block=_examples_block(glossary, items, tone, max_examples),
         repair_block=repair, items_json=json.dumps(payload, ensure_ascii=False),
     )
-    return [{"role": "system", "content": system}, {"role": "user", "content": _project_block(glossary) + _extra_guidance_block(glossary, items) + user}]
+    all_api_doc = bool(items) and all(i.component_type == ComponentType.API_DOC for i in items)
+    return [{"role": "system", "content": system}, {"role": "user", "content": _project_block(glossary, api_doc_only=all_api_doc) + _extra_guidance_block(glossary, items) + user}]

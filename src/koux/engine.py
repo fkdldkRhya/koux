@@ -11,7 +11,7 @@ from koux.glossary import Glossary, merge_glossary
 from koux.jsonparse import extract_json
 from koux.naturalness import detect_awkward, format_hint
 from koux.placeholders import placeholder_multiset, protect, restore
-from koux.prompt import MaskedItem, build_messages, build_verify_messages
+from koux.prompt import MaskedItem, _prefers_sentence, build_messages, build_verify_messages
 from koux.trace import Trace
 from koux.types import AuditIssue, AuditResult, ComponentType, CopyItem, ItemOutcome, PolishResult, Tone
 
@@ -63,8 +63,8 @@ def _particle_only_edit(original: str, polished: str) -> bool:
 
 _PAREN = re.compile(r"\(([^()]*[가-힣A-Za-z0-9][^()]*)\)")
 _QUOTED = re.compile(r"「([^」]+)」")
-_NEGATION_ORIG = re.compile(r"않|없|못하|못 |아니|불가|금지|말고|(?:^|\s)안\s")
-_NEGATION_POL = re.compile(r"않|없|못하|못 |아니|불가|금지|말고|(?:^|\s)안\s|미등록|미입력|미포함|제외")
+_NEGATION_ORIG = re.compile(r"않|없|못하|못해|못 |아니|불가|금지|말고|(?:^|\s)안\s")
+_NEGATION_POL = re.compile(r"않|없|못하|못해|못 |아니|불가|금지|말고|(?:^|\s)안\s|미등록|미입력|미포함|제외")
 _CODE_TOKEN = re.compile(r"(?<![A-Za-z0-9])(?:[A-Z]{1,4}\d[A-Z0-9_-]*|\d+[A-Za-z]+|[A-Z]{2,}[A-Z0-9_-]*)(?![A-Za-z0-9])")
 _KO_WORD = re.compile(r"[가-힣]{2,}")
 _KO_PARTICLE = re.compile(r"(?:으로|에서|에게|까지|부터|이나|이랑|으면|면|을|를|이|가|은|는|에|의|로|와|과|도|만)$")
@@ -76,6 +76,9 @@ _LIMITER_ONLY = re.compile(r"([가-힣]{2,}만)(?=\s|$|[,.!?])")
 _LIMITER_POL = re.compile(r"만(?=\s|$|[,.!?])|전용|한정|국한|뿐")
 _LIMITER_STOP = frozenset({"하지만", "그러나", "다만", "그만", "얼마만", "조금만", "잠시만", "천만", "백만", "십만"})
 _PAREN_STOP = frozenset({"있음", "없음", "없으면", "있으면", "글자", "칸", "경우", "사용", "그대로", "표시"})
+_SPACED_MIDDOT = re.compile(r"\s+·\s+")
+_SENTENCE_END = re.compile(r"(?:습니다|니다|해요|세요|어요|아요)[.!?]?$")
+_NOMINAL_END = re.compile(r"(?:없음|불가|가능|됨|함)[.!?]?$")
 _SYNONYMS: dict[str, tuple[str, ...]] = {
     "이름": ("이름", "명", "라벨", "명칭"),
     "시각": ("시각", "시간", "일시"),
@@ -100,12 +103,17 @@ def _stem_present(stem: str, squashed_polished: str) -> bool:
     return False
 
 
+def _stem_count(stem: str, squashed_text: str) -> int:
+    return sum(squashed_text.count(cand) for cand in _SYNONYMS.get(stem, (stem,)))
+
+
 def _info_dropped(original: str, polished: str) -> str | None:
     """수정안이 원문 핵심 정보를 지웠으면 그 조각을 돌려준다.
 
     괄호 안 코드 토큰·범위 표지·내용어·짧은 수치/단위 괄호, 「화면 이름」,
-    부정, 대체 조건, 범위 한정어('~만') 보존을 함께 확인한다.
+    부정, 대체 조건, 범위 한정어('~만'), 독립 열거(' · ') 보존을 함께 확인한다.
     """
+    orig_sq = _squash(original)
     pol_sq = _squash(polished)
     pol_sq_lower = pol_sq.lower()
     main_text = _PAREN.sub(" ", original)
@@ -113,6 +121,7 @@ def _info_dropped(original: str, polished: str) -> str | None:
     main_codes = {c.upper() for c in _CODE_TOKEN.findall(main_text)}
     orig_parens = _PAREN.findall(original)
     pol_parens = _PAREN.findall(polished)
+    pol_parens_sq = _squash(" ".join(pol_parens))
 
     for m in _PAREN.finditer(original):
         inner = m.group(1).strip()
@@ -135,10 +144,16 @@ def _info_dropped(original: str, polished: str) -> str | None:
             if kept < max(1, (len(extra) + 1) // 2):
                 return paren
         elif not codes:
-            # 숫자·단위·약어·짧은 예시((3개), (10분), (원), (v2), (예: abc))처럼 어간이 안 뽑히는 괄호 보호
-            inner_sq = _squash(inner).lower()
-            if (not inner_stems or len(pol_parens) < len(orig_parens)) and inner_sq not in pol_sq_lower:
-                return paren
+            non_stop = {s for s in inner_stems if s not in _PAREN_STOP}
+            if non_stop:
+                # 본문에도 나온 도메인 단어((금액 칸)의 '금액')가 괄호 해제·치환 과정에서 빠지는 것을 방지
+                if (not pol_parens or not any(_stem_present(s, pol_parens_sq) for s in non_stop)) and all(_stem_count(s, pol_sq) < _stem_count(s, orig_sq) for s in non_stop):
+                    return paren
+            else:
+                # 숫자·단위·약어·짧은 예시((3개), (10분), (원), (v2), (예: abc))처럼 어간이 안 뽑히는 괄호 보호
+                inner_sq = _squash(inner).lower()
+                if (not inner_stems or len(pol_parens) < len(orig_parens)) and inner_sq not in pol_sq_lower:
+                    return paren
 
     pol_quoted = {_squash(q) for q in _QUOTED.findall(polished)}
     for name in _QUOTED.findall(original):
@@ -156,6 +171,10 @@ def _info_dropped(original: str, polished: str) -> str | None:
             return tok
     if "통째로" in main_text and not _SCOPE_MARKER.search(polished):
         return "통째로"
+    middot_parts = _SPACED_MIDDOT.split(original)
+    if len(middot_parts) >= 3 and sum(1 for p in middot_parts if len(p.split()) >= 2) >= 2:
+        if polished.count("·") < len(middot_parts) - 1:
+            return "·"
     return None
 
 
@@ -291,6 +310,7 @@ class Engine:
         except (AdapterError, ValueError):
             rules = {}
         reverted = []
+        keep_sentence = _prefers_sentence(glossary)
         with trace.step("verify", rules=rules) as d:
             for w in changed:
                 rule = rules.get(w.item.id)
@@ -301,7 +321,16 @@ class Engine:
                 fixes_avoid = any(bad in w.item.text and bad not in w.outcome.polished for bad in avoid)  # 금지어 교체는 고칠 이유
                 orig_awk = detect_awkward(w.item.text, w.item.component_type)
                 fixes_awkward = bool(orig_awk) and len(detect_awkward(w.outcome.polished, w.item.component_type)) < len(orig_awk)
-                if rule == "0" and similar_enough and not fixes_avoid and not fixes_awkward:
+                shrunk_sentence = (
+                    keep_sentence
+                    and bool(_SENTENCE_END.search(w.item.text.strip()))
+                    and bool(_NOMINAL_END.search(w.outcome.polished.strip()))
+                )
+                should_revert = (
+                    rule == "5"
+                    or (rule == "0" and (similar_enough or shrunk_sentence) and not fixes_avoid and not fixes_awkward)
+                )
+                if should_revert:
                     proposed, component = w.outcome.polished, w.outcome.component_type
                     w.finish(w.masked, False, "", component)
                     w.outcome.verify_rule, w.outcome.proposed = rule, proposed

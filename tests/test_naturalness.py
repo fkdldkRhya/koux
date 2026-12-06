@@ -220,3 +220,94 @@ def test_standalone_tongjjaero_and_verify_api_doc_guidance(glossary):
         glossary,
     )
     assert "api_doc" in api_verify[1]["content"] and "~합니다." in api_verify[1]["content"]
+
+
+def test_p0_info_guards_paren_dup_middot_and_mothae():
+    # 1) 본문에도 나온 도메인 단어가 괄호 안이나 괄호 해제 과정에서 통째로 빠지면 차단
+    assert _info_dropped("수주 합계 = 원화 금액 + Tool 비용(금액 칸)", "수주 합계 = 원화 금액 + Tool 비용(필드)") == "(금액 칸)"
+    assert _info_dropped("수주 합계 = 원화 금액 + Tool 비용(금액 칸)", "수주 합계 = 원화 금액 + Tool 비용 필드") == "(금액 칸)"
+    assert _info_dropped("수주 합계 = 원화 금액 + Tool 비용(금액 칸)", "수주 합계 = 원화 금액 + Tool 비용(금액 필드)") is None
+    # 2) '못해' 부정 누락 차단
+    assert _info_dropped("공정을 찾지 못해 뺀 줄 수", "공정을 찾아 뺀 줄 수") == "못해"
+    # 3) 3항 이상 다어절 ' · ' 독립 열거를 문장으로 합치면 차단, 기호 유지나 2항 표기 정리는 허용
+    orig_list = "다른 수주와 함께 투입한 재투입 · R 카드가 이미 공정에 들어감 · 재투입 사양서가 이미 확정됨"
+    bad_merged = "다른 수주와 함께 투입한 재투입·R 카드가 이미 공정에 들어갔고, 재투입 사양서가 이미 확정됨"
+    good_kept = "다른 수주와 함께 투입한 재투입 · R 카드가 이미 공정에 진입 · 재투입 사양서가 이미 확정됨"
+    assert _info_dropped(orig_list, bad_merged) == "·"
+    assert _info_dropped(orig_list, good_kept) is None
+    assert _info_dropped("파일 · 폴더 선택", "파일·폴더 선택") is None
+    # 4) '금액 칸' 힌트는 앞 단어를 살리도록 안내
+    h_amt = format_hint("수주 합계 = 원화 금액 + Tool 비용(금액 칸)", ComponentType.API_DOC)
+    assert h_amt is not None and "앞 단어를 살려" in h_amt
+
+
+def test_p0_prompt_separates_b2b_sentence_policy_and_verify_context(glossary):
+    from koux.glossary import merge_glossary
+    from koux.prompt import build_verify_messages
+
+    g = merge_glossary(glossary, {
+        "project": {
+            "terms": ["외주처"],
+            "guidance": [
+                "완결된 문장 문구는 명사형 대신 서술형 문장 그대로 유지한다.",
+                "이 프로젝트는 '수정'이라는 단어를 쓴다. 같은 뜻의 다른 단어로 바꾸지 않는다.",
+            ],
+        }
+    })
+    # sentence=sentence 관례가 있으면 명사형 축약 예시('데이터 없음')를 제외한다
+    ui_msgs = build_messages([MaskedItem("1", "변경 기록이 없습니다", ComponentType.AUTO, None)], Tone.B2B, g)
+    assert "→ 데이터 없음" not in ui_msgs[1]["content"]
+    assert "변경 기록이 없습니다. → (원문 유지)" in ui_msgs[1]["content"]
+
+    # 일반 UI 배치에 힌트만 있어도 api_doc 예시를 끌어오지 않는다
+    hint_ui = build_messages([MaskedItem("1", "쓰는 곳", ComponentType.LABEL, None, None, "의심 표현 검토: '쓰는 곳'")], Tone.B2B, glossary)
+    assert "항목 목록 전체 교체" not in hint_ui[1]["content"]
+
+    # api_doc 전용 배치에서는 UI 어미 관례를 빼고 용어·단어 규칙만 남긴다
+    api_msgs = build_messages([MaskedItem("1", "외주처 목록", ComponentType.API_DOC, None, "partners")], Tone.B2B, g)
+    assert "외주처" in api_msgs[1]["content"] and "'수정'이라는" in api_msgs[1]["content"]
+    assert "서술형 문장 그대로 유지" not in api_msgs[1]["content"]
+
+    # verify 프롬프트는 UI 프로젝트 규칙을 포함하고, api_doc 전용 검증에서는 UI 어미 관례를 뺀다
+    v_msgs = build_verify_messages(
+        [(MaskedItem("1", "변경 기록이 없습니다", ComponentType.AUTO, None), "변경 기록 없음", "간결하게")],
+        Tone.B2B,
+        g,
+    )
+    assert "서술형 문장 그대로 유지" in v_msgs[1]["content"]
+    v_api = build_verify_messages(
+        [(MaskedItem("1", "외주처 목록", ComponentType.API_DOC, None, "partners"), "외주처", "간결하게")],
+        Tone.B2B,
+        g,
+    )
+    assert "외주처" in v_api[1]["content"] and "서술형 문장 그대로 유지" not in v_api[1]["content"]
+
+
+async def test_p0_verify_rule5_and_sentence_shrink_revert(settings, glossary):
+    settings.verify, settings.verify_min_similarity = True, 0.8
+
+    # rule 5(의미 훼손·과축약)는 유사도가 낮고 awkward를 없앴더라도 무조건 복구한다
+    eng5 = Engine(
+        FakeAdapter([reply("공정 없음(created 일 때)"), json.dumps({"rules": {"1": 5}})]),
+        glossary,
+        settings,
+    )
+    outs5, _ = await eng5.run(
+        [CopyItem(id="1", text="공정을 찾지 못해 뺀 줄 수(created 일 때)", component_type=ComponentType.API_DOC)],
+        Tone.B2B,
+    )
+    assert not outs5[0].changed and outs5[0].verify_rule == "5"
+
+    # sentence=sentence 프로젝트에서 문장→명사형 축약이 rule 0이면 유사도 0.8 미만이어도 복구한다
+    eng0 = Engine(
+        FakeAdapter([reply("변경 기록 없음"), json.dumps({"rules": {"1": 0}})]),
+        glossary,
+        settings,
+    )
+    outs0, _ = await eng0.run(
+        [CopyItem(id="1", text="변경 기록이 없습니다")],
+        Tone.B2B,
+        overrides={"project": {"guidance": ["완결된 문장 문구는 명사형 대신 서술형 문장 그대로 유지한다."]}},
+    )
+    assert not outs0[0].changed and outs0[0].polished == "변경 기록이 없습니다"
+

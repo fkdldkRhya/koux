@@ -299,6 +299,156 @@ def _api_decorator_spans(src: str) -> list[tuple[int, int]]:
     return spans
 
 
+_API_STRUCT_KEYS = frozenset({
+    "properties", "schema", "items", "responses", "response", "content", "headers",
+    "example", "examples", "components", "schemas", "parameters", "requestbody",
+    "default", "data", "body", "params", "query", "shape", "fields", "meta",
+    "paths", "info", "servers", "tags", "security", "links", "callbacks",
+    "allof", "anyof", "oneof", "not", "additionalproperties", "patternproperties",
+})
+_STD_TYPES = {
+    "boolean": "boolean", "number": "number", "integer": "number",
+    "string": "string", "array": "array", "enum": "enum", "date": "date",
+}
+_DESCRIBE_BEFORE = re.compile(r"\.describe\s*\(\s*$")
+_SHALLOW_TYPE = re.compile(r"""(?:^|[{,\s])["']?type["']?\s*:\s*["'](boolean|number|integer|string|array)["']""")
+
+
+def _skip_string_back(src: str, pos: int) -> int:
+    """pos가 닫는 따옴표일 때 대응하는 여는 따옴표 직전으로 건너뛴다."""
+    q = src[pos]
+    i = pos - 1
+    while i >= 0:
+        if src[i] == q:
+            bs = 0
+            k = i - 1
+            while k >= 0 and src[k] == "\\":
+                bs += 1
+                k -= 1
+            if bs % 2 == 0:
+                return i - 1
+        i -= 1
+    return -1
+
+
+def _skip_balanced_back(src: str, pos: int, limit: int = 2000) -> int:
+    """pos의 닫는 괄호 (), {}, []에 대응하는 여는 괄호 인덱스를 찾는다."""
+    close_ch = src[pos]
+    open_ch = {")": "(", "}": "{", "]": "["}[close_ch]
+    depth = 1
+    i = pos - 1
+    floor = max(0, pos - limit)
+    while i >= floor:
+        c = src[i]
+        if c in "\"'`":
+            i = _skip_string_back(src, i)
+            continue
+        if c == close_ch:
+            depth += 1
+        elif c == open_ch:
+            depth -= 1
+            if depth == 0:
+                return i
+        i -= 1
+    return -1
+
+
+def _find_enclosing_brace(src: str, pos: int, limit: int = 1200) -> int:
+    """pos를 감싸는 가장 가까운 여는 '{'의 인덱스를 찾는다."""
+    depth = 0
+    i = pos - 1
+    floor = max(0, pos - limit)
+    while i >= floor:
+        c = src[i]
+        if c in "\"'`":
+            i = _skip_string_back(src, i)
+            continue
+        if c in ")]":
+            i = _skip_balanced_back(src, i, limit) - 1
+            continue
+        if c == "}":
+            depth += 1
+        elif c == "{":
+            if depth == 0:
+                return i
+            depth -= 1
+        i -= 1
+    return -1
+
+
+def _strip_nested_groups(s: str) -> str:
+    """객체 본문 앞조각에서 중첩 (), {}, [] 안을 제거해 최상위 속성만 남긴다."""
+    out: list[str] = []
+    depth = 0
+    for c in s:
+        if c in "({[":
+            depth += 1
+        elif c in ")}]":
+            depth = max(0, depth - 1)
+        elif depth == 0:
+            out.append(c)
+    return "".join(out)
+
+
+def _infer_api_doc_identifier(src: str, off: int) -> str | None:
+    """api_doc 컨텍스트 전용: Zod .describe() 체인과 OpenAPI 객체 리터럴의 상위 필드명·표준 타입을 안전하게 뽑는다."""
+    qpos = max(0, off - 1)
+    tail = src[max(0, qpos - 30) : qpos]
+    # 1) Zod 체인: field: z.boolean().nullable().describe("...")
+    if m := _DESCRIBE_BEFORE.search(tail):
+        cur = max(0, qpos - 30) + m.start() - 1
+        last_method: str | None = None
+        for _ in range(12):
+            while cur >= 0 and src[cur].isspace():
+                cur -= 1
+            if cur < 0:
+                break
+            if src[cur] == ")":
+                op = _skip_balanced_back(src, cur)
+                if op < 0:
+                    break
+                cur = op - 1
+                while cur >= 0 and src[cur].isspace():
+                    cur -= 1
+            end_id = cur + 1
+            while cur >= 0 and (src[cur].isalnum() or src[cur] in "_$"):
+                cur -= 1
+            name = src[cur + 1 : end_id]
+            if not name:
+                break
+            if name == "z" and last_method is not None:
+                before_z = src[max(0, cur - 80) : cur + 1]
+                if km := _OBJ_KEY_BEFORE.search(before_z):
+                    key = km.group(1)
+                    if key.lower() not in _API_STRUCT_KEYS and key.lower() not in _GENERIC_KEYS and not key.isdigit():
+                        ztype = _STD_TYPES.get(last_method.lower())
+                        return f"{key} ({ztype})" if ztype else key
+                return None
+            last_method = name
+            while cur >= 0 and src[cur].isspace():
+                cur -= 1
+            if cur >= 0 and src[cur] == ".":
+                cur -= 1
+                continue
+            break
+
+    # 2) OpenAPI 객체 리터럴: field: { type: "boolean", description: "..." }
+    before = src[max(0, qpos - 80) : qpos]
+    if km := _OBJ_KEY_BEFORE.search(before):
+        if km.group(1).lower() in ("description", "summary"):
+            brace = _find_enclosing_brace(src, qpos)
+            if brace >= 0:
+                before_brace = src[max(0, brace - 80) : brace]
+                if pm := _OBJ_KEY_BEFORE.search(before_brace):
+                    pkey = pm.group(1)
+                    if pkey.lower() not in _API_STRUCT_KEYS and pkey.lower() not in _GENERIC_KEYS and not pkey.isdigit():
+                        shallow = _strip_nested_groups(src[brace + 1 : qpos])
+                        tm = _SHALLOW_TYPE.search(shallow)
+                        otype = _STD_TYPES.get(tm.group(1).lower()) if tm else None
+                        return f"{pkey} ({otype})" if otype else pkey
+    return None
+
+
 def _infer_code_identifier(src: str, off: int, kind: Kind) -> str | None:
     """문자열 바로 앞의 키·속성·헬퍼 첫 인자·JSX 태그 이름을 구조화 식별자로 뽑는다."""
     if kind == "jsx_text":
@@ -420,6 +570,8 @@ def extract_strings(
         seen.add((text, shown_line))
         ctx = "\n".join(lines[max(0, line - 6) : line + 5])
         comp = "api_doc" if (file_is_api_doc or in_api_dec) else "auto"
+        if comp == "api_doc" and ident is None and kind in ("string", "template"):
+            ident = _infer_api_doc_identifier(src, off)
         out.append(Found(text=text, line=shown_line, context=ctx, kind=kind, identifier=ident, component_type=comp))
     return out
 

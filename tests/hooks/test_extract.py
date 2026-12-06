@@ -346,3 +346,42 @@ def test_monorepo_default_vs_opt_in_and_count_open_resolution(tmp_path, monkeypa
     assert count_open(openapi, "담당자 저장(통째로)(B03)") == 1
     openapi.write_text(openapi.read_text(encoding="utf-8").replace("담당자 저장(통째로)(B03)", "담당자 목록 전체 교체(B03)"), encoding="utf-8")
     assert count_open(openapi, "담당자 저장(통째로)(B03)") == 0
+
+
+def test_api_doc_balanced_identifier_and_type_extraction(tmp_path):
+    api_ts = tmp_path / "predictions-openapi.ts"
+    api_src = """
+    const schema = z.object({
+      changed: z.boolean().nullable().describe("좌표가 바뀌었나(처음 정함 포함)"),
+      missingProcesses: z.number().int().describe("공정을 찾지 못해 뺀 줄 수(created 일 때)"),
+      today: z.object({
+        used: z.number().describe("오늘 질문 수"),
+        enabled: z.boolean(),
+      }).describe("오늘 사용량 요약"),
+    });
+    const obj = {
+      properties: {
+        wonAmount: { ...nstr, description: "원화 금액(원 단위 글자)" },
+        active: { type: "boolean", description: "사용 여부" },
+        items: { type: "array", description: "목록 설명" },
+      },
+    };
+    """
+    found = {f.text: f.identifier for f in extract_strings(api_ts, api_src, include_api_docs=True)}
+    assert found["좌표가 바뀌었나(처음 정함 포함)"] == "changed (boolean)"
+    assert found["공정을 찾지 못해 뺀 줄 수(created 일 때)"] == "missingProcesses (number)"
+    # 중첩 객체의 .describe()는 안쪽 enabled가 아니라 바깥 키 today를 잡아야 한다
+    assert found["오늘 사용량 요약"] == "today"
+    assert found["오늘 질문 수"] == "used (number)"
+    assert found["원화 금액(원 단위 글자)"] == "wonAmount"
+    assert found["사용 여부"] == "active (boolean)"
+    # OpenAPI 구조 키(items 등)는 잘못된 식별자로 뽑지 않는다
+    assert found["목록 설명"] is None
+
+    # 일반 UI 파일에서는 Zod/객체 상위 키 추출이 동작하지 않아 UI 경로를 오염시키지 않는다
+    ui_ts = tmp_path / "form.tsx"
+    ui_src = 'const form = { changed: z.boolean().describe("바뀌었나요?"), modal: { description: "안내 문구" } };\n'
+    ui_found = {f.text: f.identifier for f in extract_strings(ui_ts, ui_src)}
+    assert ui_found["바뀌었나요?"] is None
+    assert ui_found["안내 문구"] is None
+
