@@ -94,3 +94,35 @@ def test_repo_stratified_split_prevents_leakage_and_collisions():
     assert 0.45 < lo < 0.714 < hi < 0.90
 
 
+def test_minimal_pair_validator_guards():
+    mp_path = Path(__file__).resolve().parents[1] / "eval" / "corpus" / "synth_minimal_pairs.py"
+    spec = importlib.util.spec_from_file_location("synth_minimal_pairs", mp_path)
+    assert spec and spec.loader
+    mp = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mp)
+
+    seed = {
+        "en": "Failed to upload {count} files.",
+        "ko": "파일 {count}개를 업로드하지 못했습니다.",
+        "component_type": "error",
+    }
+    ok, reason, l3 = mp.validate_minimal_pair(seed, "{count}개 파일의 업로드 수행에 실패하였습니다.")
+    assert ok and reason == "ok" and not l3
+
+    # Reject pure honorific swap
+    ok_h, r_h, _ = mp.validate_minimal_pair(
+        {"en": "Delete this comment?", "ko": "이 댓글을 삭제하시겠어요?", "component_type": "modal_body"},
+        "이 댓글을 삭제하시겠습니까?",
+    )
+    assert not ok_h and r_h == "honorific_only_swap"
+
+    # Reject dropped placeholder
+    ok_p, r_p, _ = mp.validate_minimal_pair(seed, "파일의 업로드 수행에 실패하였습니다.")
+    assert not ok_p and r_p == "placeholder_mismatch"
+
+    # Flag Layer 3 detectable awkwardness
+    ok_l3, _, is_l3 = mp.validate_minimal_pair(
+        {"en": "Your order history has been saved.", "ko": "변경한 주문 내역을 저장했습니다.", "component_type": "toast"},
+        "당신의 주문 내역이 성공적으로 저장되었습니다.",
+    )
+    assert ok_l3 and is_l3
