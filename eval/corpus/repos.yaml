@@ -1,0 +1,28 @@
+# Verified MIT / Apache-2.0 pilot manifest (checked via GitHub API on 2026-12-06)
+# Excluded from pilot per Fable/Astra audit:
+#   - grafana/grafana (AGPL-3.0, 0 pre-2023-06-30 ko-KR commits)
+#   - mattermost/mattermost (NOASSERTION, bulk maintainer drops)
+#   - microsoft/vscode-loc (NOASSERTION, azure-pipelines[bot] drops)
+#   - velopert/velog-client (NOASSERTION)
+#   - outline/outline (NOASSERTION)
+
+repos:
+  - repo: kakao/kafka-connect-web
+    track: track_a_kr_native
+    expected_spdx: Apache-2.0
+    notes: "Korean B2B admin web UI (Vue/JS)"
+
+  - repo: nhn/tui.editor
+    track: track_a_kr_native
+    expected_spdx: MIT
+    notes: "Korean-authored editor UI & ko-kr i18n (archived Pre-AI)"
+
+  - repo: louislam/uptime-kuma
+    track: track_b_i18n
+    expected_spdx: MIT
+    notes: "Web monitoring UI with human ko-KR.json localization PRs (2021-2023)"
+
+  - repo: usememos/memos
+    track: track_b_i18n
+    expected_spdx: MIT
+    notes: "React/TS note web app with human ko.json localization PRs (2022-2023)"
