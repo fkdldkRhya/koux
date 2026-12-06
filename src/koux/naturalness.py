@@ -146,6 +146,50 @@ _RULES: list[tuple[str, str, re.Pattern[str], str]] = [
         re.compile(r"지점을\s*만드(?:세요|십시오)|지점을\s*만들(?=[어고면\s]|$)"),
         "어색한 동사 결합('지점을 만들다') → 문맥에 맞게 '측정 지점을 생성/설정하세요' 등으로 자연스럽게 고치기",
     ),
+    # ── 기계적 한국어 맞춤법·띄어쓰기·동적 조사·명백한 번역투 (Layer 3 결정적 탐지) ──
+    (
+        "always",
+        "ortho_typo",
+        re.compile(r"[가-힣]*됬[가-힣]*|(?<![가-힣])(?:빨강색|파랑색|노랑색|하양색|까망색|엑세스|갯수|몇일|할께요?|되서|안되요)"),
+        "표준 맞춤법·외래어 오탈자 → '됐/빨간색/파란색/액세스/개수/며칠/할게요/돼서/안 돼요' 등 표준 표기로 교정",
+    ),
+    (
+        "always",
+        "spacing_typo",
+        re.compile(
+            r"(?<![가-힣])(?:문의|삭제|저장|변경|추가|제거|생성|수정|확인|취소|로그인|로그아웃|연결|해제|복사|등록|검색|제출)"
+            r"\s+하(?:시겠[가-힣]*|세요|였[가-힣]*|(?:기|여|면|고|는|지)(?![가-힣]))"
+        ),
+        "파생 동사('-하기/-하세요') 띄어쓰기 오류 → 붙여 쓰기 (예: '문의하기', '삭제하시겠습니까')",
+    ),
+    (
+        "always",
+        "spacing_typo",
+        re.compile(
+            r"(?<![가-힣])(?:청소|충전|로딩|처리|진행|동기화|업로드|다운로드|연결|대기|검색|저장|전송|설치|업데이트)중(?![가-힣])"
+        ),
+        "의존명사 '중' 붙여쓰기 오류 → 앞 명사와 띄어 쓰기 (예: '청소 중', '로딩 중')",
+    ),
+    (
+        "always",
+        "dynamic_particle",
+        re.compile(
+            r"(?:\{\{[^}]+\}\}|\$\{[^}]+\}|\{[A-Za-z0-9_.-]+\}|⟦\d+⟧|__PH_\d+__)"
+            r"(?:(?:은|는|이|가|을|를|과|와|으로|로)(?=\s|$|[,.!?])|\s+(?:\(으\)로|[은이을과]\([는가를와]\)))"
+        ),
+        "동적 변수 뒤 받침 미대응 고정 조사 또는 조사 앞 공백 → '{{x}}(으)로', '{{x}}을(를)'처럼 붙여 쓰기",
+    ),
+    (
+        "always",
+        "translationese",
+        re.compile(
+            r"(?<![가-힣])(?:당신의|우리는)\s+[가-힣]"
+            r"|성공적으로\s+[가-힣]+(?:했|되었|됐|됨|완료)"
+            r"|(?:복구|취소|삭제|변경|수정|복원|실행)될\s*수\s*없"
+            r"|에\s+대한\s+[가-힣]{2,6}(?:을|를)\s*진행"
+        ),
+        "명백한 영어 직역투('당신의/우리는/성공적으로/~될 수 없/~에 대한 ~을 진행') → 주어를 생략하고 자연스러운 한국어 능동형으로 풀기",
+    ),
 ]
 
 _SENTENCE_ENDING = re.compile(
@@ -159,6 +203,12 @@ _LAW_NAME = re.compile(r"(?:법|법률|시행령|시행규칙|조례|규정)$")
 _SPACED_MIDDOT = re.compile(r"\s+·\s+")
 _CHAINED_MIDDOT = re.compile(r"[가-힣A-Za-z0-9]+·[가-힣A-Za-z0-9\s]{1,12}·[가-힣A-Za-z0-9]+")
 _CLAUSE_END = re.compile(r"(?:합니다|해요|세요|습니다|니다|어요|아요|돼요|됩니다|입니다|없습니다|있습니다|다|요|됨|함|가능|없음)[.!?]?$")
+_HANGUL = re.compile(r"[가-힣]")
+_DOUBLE_SPACE = re.compile(r"(?<=\S)  +(?=\S)")
+_DOUBLE_PERIOD = re.compile(r"[가-힣]\.\.(?!\.)")
+_BROKEN_PERIOD_COLON = re.compile(r"[가-힣]\.:")
+_TRAILING_COMMA = re.compile(r"[가-힣],\s*$")
+_LIST_MARKER = re.compile(r"(?:^|\s)\d+\)")
 
 
 def _is_short_label(text: str, comp: str) -> bool:
@@ -166,6 +216,39 @@ def _is_short_label(text: str, comp: str) -> bool:
     if comp not in _LABEL_COMPONENTS or len(s) > 32:
         return False
     return not _SENTENCE_ENDING.search(s)
+
+
+def _has_unbalanced_parens(text: str) -> bool:
+    if "(" not in text and ")" not in text:
+        return False
+    cleaned = _LIST_MARKER.sub(" ", text)
+    depth = 0
+    for ch in cleaned:
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth < 0:
+                return True
+    return depth != 0
+
+
+def _detect_mechanical_punctuation(text: str) -> list[AwkwardMatch]:
+    """한국어 문구 내 명백한 기계적 구두점·공백 결함(이중 공백, '..', '.:', 끝 쉼표, 괄호 불일치)을 탐지한다."""
+    if not _HANGUL.search(text):
+        return []
+    out: list[AwkwardMatch] = []
+    if _DOUBLE_SPACE.search(text):
+        out.append(AwkwardMatch(token="  ", kind="punctuation_typo", guidance="문장 내 중복 공백 제거"))
+    if _DOUBLE_PERIOD.search(text):
+        out.append(AwkwardMatch(token="..", kind="punctuation_typo", guidance="이중 마침표('..') → 마침표('.') 또는 말줄임표('...')로 교정"))
+    if _BROKEN_PERIOD_COLON.search(text):
+        out.append(AwkwardMatch(token=".:", kind="punctuation_typo", guidance="불필요한 구두점 중첩('.:') 정리"))
+    if _TRAILING_COMMA.search(text):
+        out.append(AwkwardMatch(token=",", kind="punctuation_typo", guidance="문장 끝 불필요한 쉼표(',') 제거 또는 마침표 교정"))
+    if _has_unbalanced_parens(text):
+        out.append(AwkwardMatch(token="()", kind="punctuation_typo", guidance="여는/닫는 괄호 짝 불일치 수정"))
+    return out
 
 
 def _detect_ai_punctuation(text: str) -> list[AwkwardMatch]:
@@ -214,7 +297,7 @@ def _detect_ai_punctuation(text: str) -> list[AwkwardMatch]:
 
 
 def detect_awkward(text: str, component_type: ComponentType | str = ComponentType.GENERAL) -> list[AwkwardMatch]:
-    """원문에서 어색한 한국어 조어·비관용적 풀이·AI체 문장부호·개발자투 서술어를 찾는다."""
+    """원문에서 어색한 한국어 조어·비관용적 풀이·기계적 오탈자/조사/구두점·AI체 문장부호·개발자투 서술어를 찾는다."""
     comp = component_type.value if isinstance(component_type, ComponentType) else str(component_type)
     is_api_doc = comp == ComponentType.API_DOC.value
     allow_label = is_api_doc or _is_short_label(text, comp)
@@ -237,6 +320,10 @@ def detect_awkward(text: str, component_type: ComponentType | str = ComponentTyp
             seen_tokens.add(tok)
             occupied.append((s, e))
             matches.append(AwkwardMatch(token=tok, kind=kind, guidance=guidance))
+    for m in _detect_mechanical_punctuation(text):
+        if m.token not in seen_tokens:
+            seen_tokens.add(m.token)
+            matches.append(m)
     for m in _detect_ai_punctuation(text):
         if m.token not in seen_tokens:
             seen_tokens.add(m.token)

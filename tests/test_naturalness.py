@@ -382,3 +382,41 @@ async def test_leaked_identifier_and_proper_noun_guards(settings, glossary):
     assert outs[0].changed and outs[0].polished == "저장 후 회사 정보 버전"
 
 
+@pytest.mark.parametrize("text,expected_kind", [
+    ("엑세스 권한이 필요합니다.", "ortho_typo"),
+    ("저장이 됬습니다.", "ortho_typo"),
+    ("파일 갯수를 확인하세요.", "ortho_typo"),
+    ("파랑색 아이콘을 선택하세요.", "ortho_typo"),
+    ("삭제 하시겠습니까?", "spacing_typo"),
+    ("문의 하기", "spacing_typo"),
+    ("청소중", "spacing_typo"),
+    ("로딩중...", "spacing_typo"),
+    ("{{provider}}로 로그인", "dynamic_particle"),
+    ("{name} (으)로 변경", "dynamic_particle"),
+    ("당신의 주문 내역이 성공적으로 저장되었습니다.", "translationese"),
+    ("삭제된 문서는 복구될 수 없습니다.", "translationese"),
+    ("비밀번호에 대한 변경을 진행합니다.", "translationese"),
+    ("설정  저장", "punctuation_typo"),
+    ("설치되어 있어요..", "punctuation_typo"),
+    ("다음 항목을 확인하세요.:", "punctuation_typo"),
+    ("모니터링이 현재 없어요,", "punctuation_typo"),
+    ("저렴한 요금 (느림) - 가끔 차단될 수 있어요)", "punctuation_typo"),
+])
+def test_detect_mechanical_layer3_rules(text, expected_kind):
+    kinds = {m.kind for m in detect_awkward(text, ComponentType.GENERAL)}
+    assert expected_kind in kinds
+
+
+@pytest.mark.parametrize("text", [
+    "설정을 저장했습니다.",
+    "삭제하시겠습니까?",
+    "청소 중",
+    "로딩 중...",
+    "{{provider}}(으)로 로그인",
+    "1) 첫 번째 항목 2) 두 번째 항목",
+    "비밀번호를 변경합니다.",
+    "삭제한 문서는 되돌릴 수 없습니다.",
+    "액세스 권한이 필요합니다.",
+])
+def test_detect_mechanical_layer3_ignores_clean_copy(text):
+    assert detect_awkward(text, ComponentType.GENERAL) == []

@@ -38,15 +38,16 @@ def build_labeled_examples(
     defects: list[dict[str, Any]],
     survived_keep: list[dict[str, Any]],
     house_style: list[dict[str, Any]] | None = None,
+    excluded_neg_texts: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Build deduplicated binary examples (`label=1` defect, `label=0` keep/hard-neg).
 
-    Any string that appears as a defect `before` is excluded from negatives
-    to prevent label collision.
+    Any string that appears as a defect `before` or a triaged `regression` `after`
+    is excluded from negatives to prevent label collision/pollution.
     """
     seen_pos: set[tuple[str, str]] = set()
     examples: list[dict[str, Any]] = []
-    pos_texts: set[str] = set()
+    blocked_neg: set[str] = set(excluded_neg_texts or ())
 
     for r in defects:
         txt = r["before"].strip()
@@ -54,7 +55,7 @@ def build_labeled_examples(
         if not txt or key in seen_pos:
             continue
         seen_pos.add(key)
-        pos_texts.add(txt)
+        blocked_neg.add(txt)
         examples.append({
             "text": txt,
             "label": 1,
@@ -72,7 +73,7 @@ def build_labeled_examples(
     for r in survived_keep:
         txt = r["text"].strip()
         key = (r["repo"], txt)
-        if not txt or txt in pos_texts or key in seen_neg:
+        if not txt or txt in blocked_neg or key in seen_neg:
             continue
         seen_neg.add(key)
         examples.append({
@@ -95,7 +96,7 @@ def build_labeled_examples(
             for field in ("before", "after"):
                 txt = (r.get(field) or "").strip()
                 key = (r["repo"], txt)
-                if not txt or txt in pos_texts or key in seen_neg:
+                if not txt or txt in blocked_neg or key in seen_neg:
                     continue
                 seen_neg.add(key)
                 examples.append({
@@ -326,14 +327,22 @@ def main(argv: list[str] | None = None) -> int:
     defects = [json.loads(ln) for ln in defects_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
     keep = [json.loads(ln) for ln in keep_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
     house_style: list[dict[str, Any]] = []
-    if not args.no_house_style_negatives and triaged_path.exists():
-        house_style = [
-            r
-            for r in (json.loads(ln) for ln in triaged_path.read_text(encoding="utf-8").splitlines() if ln.strip())
-            if r.get("change_type") == "house_style"
+    excluded_neg_texts: set[str] = set()
+    if triaged_path.exists():
+        triaged_rows = [
+            json.loads(ln) for ln in triaged_path.read_text(encoding="utf-8").splitlines() if ln.strip()
         ]
+        if not args.no_house_style_negatives:
+            house_style = [r for r in triaged_rows if r.get("change_type") == "house_style"]
+        excluded_neg_texts = {
+            (r.get("after") or "").strip()
+            for r in triaged_rows
+            if r.get("change_type") == "regression" and (r.get("after") or "").strip()
+        }
 
-    examples = build_labeled_examples(defects, keep, house_style=house_style)
+    examples = build_labeled_examples(
+        defects, keep, house_style=house_style, excluded_neg_texts=excluded_neg_texts
+    )
     train, test, test_repos = repo_stratified_split(
         examples, test_ratio=args.test_ratio, min_test_repos=args.min_test_repos
     )

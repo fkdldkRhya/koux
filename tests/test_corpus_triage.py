@@ -64,6 +64,8 @@ def test_repo_stratified_split_prevents_leakage_and_collisions():
     keep = [
         # Collides with defect `before` — must be excluded from negatives
         {"repo": "a/one", "text": "보일 단위"},
+        # Known regression `after` passed via excluded_neg_texts — must be excluded
+        {"repo": "b/two", "text": "가끔 차단될 수 있어요)"},
         {"repo": "a/one", "text": "설정을 저장합니다"},
         {"repo": "b/two", "text": "항목을 삭제했습니다"},
         {"repo": "c/three", "text": "값 형식"},
@@ -72,8 +74,14 @@ def test_repo_stratified_split_prevents_leakage_and_collisions():
         {"repo": "a/one", "before": "사용자 키", "after": "유저 키"},
         {"repo": "d/four", "before": "장치 설정", "after": "디바이스 설정"},
     ]
-    examples = eb.build_labeled_examples(defects, keep, house_style=house_style)
+    examples = eb.build_labeled_examples(
+        defects,
+        keep,
+        house_style=house_style,
+        excluded_neg_texts={"가끔 차단될 수 있어요)"},
+    )
     assert not any(ex["label"] == 0 and ex["text"] == "보일 단위" for ex in examples)
+    assert not any(ex["text"] == "가끔 차단될 수 있어요)" for ex in examples)
     assert any(ex["source"] == "house_style_before" and ex["text"] == "사용자 키" for ex in examples)
     train, test, test_repos = eb.repo_stratified_split(examples, test_ratio=0.25, min_test_repos=2)
     assert set(ex["repo"] for ex in train).isdisjoint(set(ex["repo"] for ex in test))
@@ -84,4 +92,5 @@ def test_repo_stratified_split_prevents_leakage_and_collisions():
 
     lo, hi = eb.wilson_ci(15, 21)
     assert 0.45 < lo < 0.714 < hi < 0.90
+
 
