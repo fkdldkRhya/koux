@@ -46,6 +46,17 @@ class ItemOutcome(BaseModel):
     fallback_reason: str | None = None
     verify_rule: str | None = None  # 검증 패스가 매긴 원문 위반 기준(0 = 문제 없음)
     proposed: str | None = None  # 검증 패스가 되돌린 수정안
+    advice: str | None = None  # 비즈니스 로직·도메인 맥락 기반 UX 개선 추천
+
+
+class UxAdvice(BaseModel):
+    id: str
+    original: str
+    term: str
+    suggestion: str
+    reason: str
+    file: str | None = None
+    line: int | None = None
 
 
 class AuditIssue(BaseModel):
@@ -55,6 +66,7 @@ class AuditIssue(BaseModel):
     reason: str
     file: str | None = None
     line: int | None = None
+    advice: str | None = None
 
 
 class AuditResult(BaseModel):
@@ -63,6 +75,7 @@ class AuditResult(BaseModel):
     issues: list[AuditIssue]
     request_id: str
     failed_ids: list[str] = []  # 모델 장애·검증 실패로 검수하지 못한 항목 (원문 유지)
+    advisories: list[UxAdvice] = []  # 자동 치환 외 비즈니스·도메인 맥락 UX 추천
 
 
 class PolishResult(BaseModel):
@@ -73,3 +86,4 @@ class PolishResult(BaseModel):
     tone: Tone
     adapter: str
     request_id: str
+    advice: str | None = None

@@ -74,6 +74,8 @@ def render_feedback(issues: list[PendingIssue], root: Path | None = None) -> str
     for i in issues:
         loc = rel(i.file) + (f":{i.line}" if i.line else "")
         lines.append(f"- {loc}  {q(i.original)} → {q(i.suggested)}" + (f"  이유: {q(i.reason)}" if i.reason else ""))
+        if i.advice:
+            lines.append(f"  UX 추천: {q(i.advice)}")
         if i.refs:
             lines.append(f"  함께 바꿀 곳: {', '.join(i.refs[:8])}" + (f" 외 {len(i.refs) - 8}곳" if len(i.refs) > 8 else ""))
     lines.append(

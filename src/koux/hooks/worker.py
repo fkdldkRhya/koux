@@ -122,6 +122,7 @@ def _apply(st: SessionState, root: Path, items: list[dict], result: AuditResult)
             key=key, file=str(f), line=src.get("line") or 0, original=original, suggested=suggested,
             reason=clean(iss.reason, MAX_REASON), refs=find_references(root, original, exclude=f),
             baseline_count=max(1, count_open(f, original)),
+            advice=clean(iss.advice, MAX_SUGGESTED) if iss.advice else None,
         )
         st.suggested.add(text_hash(suggested))
     failed = set(result.failed_ids) & set(by_id)

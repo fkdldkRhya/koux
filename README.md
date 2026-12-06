@@ -60,10 +60,22 @@ KOUX_API_KEYS=키1,키2 KOUX_HOST=0.0.0.0 koux serve
 
 IDE에서는 MCP URL `http://<맥미니-IP>:8000/mcp`에 `Authorization: Bearer <키>` 헤더를 붙여 연결합니다. 훅이 팀 서버를 쓰게 하려면 `KOUX_SERVER_URL`과 `KOUX_CLIENT_KEY`를 설정하세요.
 
+## CLI로 바로 검수하기
+
+```bash
+koux check "이 줄을 뺍니다" --type button
+koux audit src/                          # 파일·폴더 일괄 검수 + 비즈니스 맥락 UX 추천
+koux audit --diff --advise               # git 변경분 검수 + 도메인 UX 대안 문구 추천
+```
+
 ## 프로젝트별 설정 `.koux.yaml`
 
 ```yaml
 tone: b2b                 # friendly(해요체) | b2b(단정체) | formal(합쇼체)
+product: "PCB 제조 MES/ERP 관리 시스템"
+concepts:
+  카드: "구 ERP 사양카드(작업지시서) — 사용자 문구에는 '사양카드' 또는 '작업지시서'로 풀어 쓰기"
+  지점: "로봇이 멈춰 스캔하는 측정 지점"
 exclude: ["legacy/**"]
 include: ["**/*.mdx"]
 glossary:                 # 기본 glossary에 키 단위로 병합

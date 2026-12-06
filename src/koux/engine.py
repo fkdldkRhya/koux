@@ -9,11 +9,11 @@ from koux.adapters.base import AdapterError, ModelAdapter
 from koux.config import Settings
 from koux.glossary import Glossary, merge_glossary
 from koux.jsonparse import extract_json
-from koux.naturalness import detect_awkward, format_hint
+from koux.naturalness import detect_awkward, detect_ux_advisories, format_hint
 from koux.placeholders import placeholder_multiset, protect, restore
-from koux.prompt import MaskedItem, _prefers_sentence, build_messages, build_verify_messages
+from koux.prompt import MaskedItem, _prefers_sentence, build_advise_messages, build_messages, build_verify_messages
 from koux.trace import Trace
-from koux.types import AuditIssue, AuditResult, ComponentType, CopyItem, ItemOutcome, PolishResult, Tone
+from koux.types import AuditIssue, AuditResult, ComponentType, CopyItem, ItemOutcome, PolishResult, Tone, UxAdvice
 
 _HANGUL = re.compile(r"[가-힣]")
 _SPACE = re.compile(r"\s+")
@@ -255,6 +255,17 @@ def _leaked_identifier(original: str, polished: str, identifier: str | None) -> 
     return None
 
 
+_CHOPPY_FRAGMENT = re.compile(r"^((?:[가-힣A-Za-z0-9]+\s+){0,2}[가-힣]+(?:됨|함|완료|없음|있음|불가|가능|중)\.)\s+\S")
+
+
+def _choppy_fragment(original: str, polished: str) -> str | None:
+    """줄표(—) 등을 마침표로 바꿔 '모두 준비됨. ...' 같은 뚝 끊긴 단문 조각을 만들었는지 검사한다."""
+    m = _CHOPPY_FRAGMENT.match(polished.strip())
+    if m and not _CHOPPY_FRAGMENT.match(original.strip()):
+        return m.group(1)
+    return None
+
+
 class RecorderLike(Protocol):
     def emit(self, trace: Trace, outcomes: list[ItemOutcome]) -> None: ...
 
@@ -296,7 +307,7 @@ class Engine:
 
     async def run(
         self, items: list[CopyItem], tone: Tone, *, overrides: dict | None = None, client: str = "local", tool: str = "audit",
-        verify: bool | None = None,
+        verify: bool | None = None, advise: bool = False,
     ) -> tuple[list[ItemOutcome], Trace]:
         trace = Trace(client=client, tool=tool)
         glossary = merge_glossary(self.glossary, overrides or {})
@@ -313,11 +324,66 @@ class Engine:
         batches = [todo[i : i + bs] for i in range(0, len(todo), bs)]
         verify = self.settings.verify if verify is None else verify
         await asyncio.gather(*(self._run_batch(b, tone, glossary, trace, verify) for b in batches))
+        concepts = glossary.project.concepts if glossary.project else None
+        flagged_for_llm: list[tuple[_Work, list]] = []
+        for w in works:
+            if not w.outcome or not _HANGUL.search(w.item.text):
+                continue
+            advs = detect_ux_advisories(w.item.text, context=w.item.context, concepts=concepts)
+            if advs:
+                w.outcome.advice = " / ".join(f"[{a.term}] {a.suggestion}" for a in advs[:2])
+                flagged_for_llm.append((w, advs))
+        if advise and flagged_for_llm:
+            await self._advise_items(flagged_for_llm, glossary, trace)
         outcomes = [w.outcome for w in works]
         with trace.step("record", changed=sum(o.changed for o in outcomes)):
             if self.recorder:
                 self.recorder.emit(trace, outcomes)
         return outcomes, trace
+
+    async def _advise_items(self, flagged: list[tuple["_Work", list]], glossary: Glossary, trace: Trace) -> None:
+        """도메인 모호성이 감지된 항목에 대해 비즈니스 로직 기반 UX 대안 문구를 별도 패스로 추천한다."""
+        bs = max(1, self.settings.batch_size)
+        for k in range(0, len(flagged), bs):
+            chunk = flagged[k : k + bs]
+            payload = [
+                {
+                    "id": w.item.id,
+                    "original": w.masked,
+                    "current_polished": protect(w.outcome.polished.strip())[0] if w.outcome else w.masked,
+                    "signals": [{"term": a.term, "note": a.suggestion} for a in advs[:3]],
+                    **({"context": w.item.context} if w.item.context else {}),
+                }
+                for w, advs in chunk
+            ]
+            messages = build_advise_messages(payload, glossary)
+            try:
+                async with self._sem:
+                    with trace.step("call", attempt="advise") as d:
+                        raw = await self.adapter.generate(messages, temperature=self.settings.temperature, max_tokens=self.settings.max_tokens, json_mode=True)
+                        d["raw"] = raw
+                data = extract_json(raw)
+                rows = data.get("advice", []) if isinstance(data, dict) else []
+                by_id = {str(r.get("id")): r for r in rows if isinstance(r, dict)}
+            except (AdapterError, ValueError):
+                continue
+            for w, advs in chunk:
+                row = by_id.get(w.item.id)
+                if not row or not w.outcome:
+                    continue
+                rec = str(row.get("recommended") or "").strip()
+                why = str(row.get("why") or "").strip()
+                if not rec or placeholder_multiset(rec) != placeholder_multiset(w.masked):
+                    continue
+                restored = restore(rec, w.tokens)
+                # 모델 추천이 현재 교정문과 사실상 같거나, 뚝 끊긴 조각을 만들거나, 지적된 모호 용어를 해소하지 못하면 결정적 추천을 유지
+                if _squash(restored) == _squash(w.outcome.polished) or _choppy_fragment(w.item.text, restored):
+                    continue
+                after_terms = {a.term for a in detect_ux_advisories(restored, context=w.item.context)}
+                before_terms = {a.term for a in advs if a.term in ("카드", "주행 세션", "세션", "BIM 차이", "지점")}
+                if before_terms and before_terms <= after_terms:
+                    continue
+                w.outcome.advice = f"{restored}" + (f" ({why})" if why else "")
 
     async def _run_batch(self, batch: list["_Work"], tone: Tone, glossary: Glossary, trace: Trace, verify: bool) -> None:
         await self._audit_batch(batch, tone, glossary, trace)
@@ -456,6 +522,8 @@ class Engine:
                             notes[w.item.id] = f"원문에 없는 코드 '{detail}'를 덧붙이지 마세요."
                         elif kind == "id_leaked":
                             notes[w.item.id] = f"identifier 이름이나 타입 표기('{detail}')는 참고용이므로 수정문에 직접 쓰지 마세요."
+                        elif kind == "choppy_fragment":
+                            notes[w.item.id] = f"짧은 명사형 조각('{detail}')으로 문장을 끊지 말고, 자연스러운 서술어('완료되었습니다. ...' 등)나 한 문장으로 매끄럽게 이어 쓰세요."
                         else:
                             notes[w.item.id] = _NOTE[kind]
                         failed.append(w)
@@ -465,7 +533,7 @@ class Engine:
                 return
         with trace.step("fallback", ids=[w.item.id for w in pending]):
             for w in pending:
-                if (w.error or "").startswith(("term_dropped", "info_dropped", "concept_conflated", "code_added", "id_leaked")):  # 용어·정보·동작을 지킬 수정안이 없으면 원문 유지: 검수한 결과다(미검수 아님)
+                if (w.error or "").startswith(("term_dropped", "info_dropped", "concept_conflated", "code_added", "id_leaked", "choppy_fragment")):  # 용어·정보·동작을 지킬 수정안이 없으면 원문 유지: 검수한 결과다(미검수 아님)
                     w.finish(w.masked, False, "", None)
                 else:
                     w.fallback(w.error or "unknown")
@@ -499,33 +567,61 @@ class Engine:
             return f"code_added: {added}"
         if leaked := _leaked_identifier(w.masked, polished, w.item.identifier):
             return f"id_leaked: {leaked}"
+        if frag := _choppy_fragment(w.masked, polished):
+            return f"choppy_fragment: {frag}"
         if lost := _info_dropped(w.masked, polished):
             return f"info_dropped: {lost}"
         w.finish(polished, True, str(row.get("reason") or ""), component)
         return None
 
     async def audit(
-        self, items: list[CopyItem], tone: Tone, *, overrides: dict | None = None, client: str = "local", verify: bool | None = None
+        self, items: list[CopyItem], tone: Tone, *, overrides: dict | None = None, client: str = "local",
+        verify: bool | None = None, advise: bool = False,
     ) -> AuditResult:
-        outcomes, trace = await self.run(items, tone, overrides=overrides, client=client, tool="audit", verify=verify)
+        outcomes, trace = await self.run(items, tone, overrides=overrides, client=client, tool="audit", verify=verify, advise=advise)
         src = {i.id: i for i in items}
         issues = [
-            AuditIssue(id=o.id, original=o.original, suggested=o.polished, reason=o.reason, file=src[o.id].file, line=src[o.id].line)
+            AuditIssue(
+                id=o.id, original=o.original, suggested=o.polished, reason=o.reason,
+                file=src[o.id].file, line=src[o.id].line, advice=o.advice,
+            )
             for o in outcomes if o.changed
         ]
+        glossary = merge_glossary(self.glossary, overrides or {})
+        concepts = glossary.project.concepts if glossary.project else None
+        advisories: list[UxAdvice] = []
+        for o in outcomes:
+            it = src[o.id]
+            advs = detect_ux_advisories(o.original, context=it.context, concepts=concepts)
+            if not advs:
+                continue
+            if advise and o.advice:
+                advisories.append(UxAdvice(
+                    id=o.id, original=o.original, term=", ".join(a.term for a in advs[:2]),
+                    suggestion=o.advice, reason=advs[0].reason, file=it.file, line=it.line,
+                ))
+            else:
+                for a in advs[:2]:
+                    advisories.append(UxAdvice(
+                        id=o.id, original=o.original, term=a.term, suggestion=a.suggestion,
+                        reason=a.reason, file=it.file, line=it.line,
+                    ))
         failed = [o.id for o in outcomes if o.fallback_reason]
-        return AuditResult(checked_count=len(items), issue_count=len(issues), issues=issues, request_id=trace.request_id, failed_ids=failed)
+        return AuditResult(
+            checked_count=len(items), issue_count=len(issues), issues=issues,
+            request_id=trace.request_id, failed_ids=failed, advisories=advisories,
+        )
 
     async def polish(
         self, text: str, component_type: ComponentType, tone: Tone, context: str | None = None,
-        *, overrides: dict | None = None, client: str = "local",
+        *, overrides: dict | None = None, client: str = "local", advise: bool = False,
     ) -> PolishResult:
         item = CopyItem(id="1", text=text, component_type=component_type, context=context)
-        outcomes, trace = await self.run([item], tone, overrides=overrides, client=client, tool="polish")
+        outcomes, trace = await self.run([item], tone, overrides=overrides, client=client, tool="polish", advise=advise)
         o = outcomes[0]
         return PolishResult(
             original=text, polished=o.polished, changed=o.changed, reason=o.reason or (o.fallback_reason or ""),
-            tone=tone, adapter=self.adapter.name, request_id=trace.request_id,
+            tone=tone, adapter=self.adapter.name, request_id=trace.request_id, advice=o.advice,
         )
 
 

@@ -173,6 +173,82 @@ def _sample(strings: list[tuple[str, str]], n: int) -> list[str]:
     return [t for t, _ in random.Random(1).sample(strings, min(n, len(strings)))]
 
 
+_COMMENT_CONCEPT = re.compile(
+    r"(?://|\*)\s*([가-힣A-Za-z][가-힣A-Za-z0-9 _-]{1,20}?)\s*(?:→|=|—|:)\s*([^\n*/]{6,90})"
+)
+_README_BADGE = re.compile(r"^\s*(?:!\[|\[!\[|<img|<p|<div|```|---+|===+|\|)")
+
+
+def _extract_product_summary(root: Path) -> str | None:
+    """package.json description이나 README.md 첫 요약 문장에서 프로젝트 도메인 요약을 뽑는다."""
+    root = Path(root)
+    pkg = root / "package.json"
+    if pkg.is_file():
+        try:
+            desc = (json.loads(pkg.read_text(encoding="utf-8")).get("description") or "").strip()
+            if len(desc) >= 6:
+                return desc[:140]
+        except (OSError, ValueError, AttributeError):
+            pass
+    pyproj = root / "pyproject.toml"
+    if pyproj.is_file():
+        try:
+            m = re.search(r'(?m)^\s*description\s*=\s*"([^"]{6,160})"', pyproj.read_text(encoding="utf-8", errors="ignore"))
+            if m:
+                return m.group(1).strip()[:140]
+        except OSError:
+            pass
+    for name in ("README.md", "readme.md", "README.ko.md"):
+        rd = root / name
+        if not rd.is_file():
+            continue
+        try:
+            lines = rd.read_text(encoding="utf-8", errors="ignore").splitlines()[:40]
+        except OSError:
+            continue
+        title = ""
+        for raw in lines:
+            s = raw.strip()
+            if not s or _README_BADGE.match(s):
+                continue
+            if s.startswith("#"):
+                if not title:
+                    title = s.lstrip("#").strip()
+                continue
+            s = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", s)
+            s = re.sub(r"[`*_]", "", s).strip()
+            if len(s) >= 8:
+                return (f"{title} — {s}" if title and title.lower() not in s.lower() else s)[:140]
+        if title and len(title) >= 4:
+            return title[:140]
+    return None
+
+
+def _extract_comment_concepts(root: Path, cfg: ProjectConfig, terms: list[str]) -> dict[str, str]:
+    """소스 주석의 `용어 = 설명` / `용어 → 설명` 패턴에서 도메인 개념 후보를 뽑는다."""
+    if not terms:
+        return {}
+    term_set = set(terms)
+    found: dict[str, str] = {}
+    for p in _files(Path(root)):
+        if p.suffix not in {".ts", ".tsx", ".js", ".jsx", ".vue", ".svelte", ".py", ".md"}:
+            continue
+        if is_test_file(p, cfg.root):
+            continue
+        try:
+            src = p.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        for m in _COMMENT_CONCEPT.finditer(src):
+            lhs = m.group(1).strip()
+            rhs = m.group(2).strip().rstrip(".,;")
+            if lhs in term_set and lhs not in found and re.search(r"[가-힣]", rhs) and not re.search(r"[{};<>]", rhs):
+                found[lhs] = rhs[:120]
+                if len(found) >= 12:
+                    return found
+    return found
+
+
 async def build_profile(root: Path, cfg: ProjectConfig, engine, settings: Settings) -> dict:
     """.koux.yaml의 auto: 블록에 쓸 프로필."""
     strings = collect_strings(root, cfg)
@@ -194,6 +270,8 @@ async def build_profile(root: Path, cfg: ProjectConfig, engine, settings: Settin
     quality = round(min(1.0, q / (1 - settings.profile_fp)), 2)
 
     prof = {**head, "quality": quality}
+    if product := _extract_product_summary(root):
+        prof["product"] = product
     if style:
         prof["tone"] = {"value": STYLE_TONE[style].value, "consistency": round(consistency, 2), "follow": round(consistency * quality, 2)}
         good = [o.original for o in judged if not o.changed and speech_style(o.original) == style]
@@ -213,7 +291,10 @@ async def build_profile(root: Path, cfg: ProjectConfig, engine, settings: Settin
 
     if awkward := count_awkward(texts):
         prof["awkward"] = awkward
-    prof["term_candidates"] = await _pick_terms(engine, settings, _term_pool(_occurrences(root, cfg)))
+    term_candidates = await _pick_terms(engine, settings, _term_pool(_occurrences(root, cfg)))
+    prof["term_candidates"] = term_candidates
+    if concepts := _extract_comment_concepts(root, cfg, [c["term"] for c in term_candidates]):
+        prof["concepts"] = concepts
     return prof
 
 

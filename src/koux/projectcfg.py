@@ -23,11 +23,13 @@ _STYLE_LABEL = {"friendly": "해요체(~해요)", "b2b": "합쇼체(~합니다)"
 class ProjectConfig(BaseModel):
     root: Path
     tone: Tone | None = None
+    product: str | None = None
     glossary: dict = {}
     include: list[str] = []
     exclude: list[str] = []
     terms: list[str] = []
     avoid: dict[str, str] = {}
+    concepts: dict[str, str] = {}
     ignore_terms: list[str] = []
     auto: dict | None = None  # koux init이 쓰는 블록. 위쪽 값이 항상 이긴다
 
@@ -107,8 +109,22 @@ def project_overrides(cfg: ProjectConfig) -> dict | None:
         for word, f in (a.get("words") or {}).items():
             if isinstance(f, (int, float)) and f >= FOLLOW_WEAK:
                 guidance.append(f"이 프로젝트는 '{word}'{_ira(word)}는 단어를 쓴다. 같은 뜻의 다른 단어로 바꾸지 않는다.")
-    project = {k: v for k, v in {"terms": terms[:MAX_TERMS], "avoid": dict(list(cfg.avoid.items())[:MAX_TERMS]),
-                                  "guidance": guidance[:8], "samples": samples}.items() if v}
+    product = (cfg.product or "").strip() or (a.get("product") if isinstance(a.get("product"), str) else None)
+    if product:
+        product = product.strip()[:160]
+    concepts: dict[str, str] = {}
+    for src_concepts in (a.get("concepts") if isinstance(a.get("concepts"), dict) else {}, cfg.concepts):
+        for k, v in src_concepts.items():
+            if isinstance(k, str) and isinstance(v, str) and k.strip() and v.strip() and k.strip() not in ignore:
+                concepts[k.strip()[:MAX_TERM_LEN]] = v.strip()[:160]
+    project = {k: v for k, v in {
+        "product": product,
+        "terms": terms[:MAX_TERMS],
+        "avoid": dict(list(cfg.avoid.items())[:MAX_TERMS]),
+        "concepts": dict(list(concepts.items())[:MAX_TERMS]),
+        "guidance": guidance[:8],
+        "samples": samples,
+    }.items() if v}
     out = dict(cfg.glossary)
     if project:
         out["project"] = project

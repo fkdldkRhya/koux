@@ -54,6 +54,7 @@ def check(
     type_: ComponentType = typer.Option(ComponentType.GENERAL, "--type", "-t", help="컴포넌트 종류"),
     tone: Tone | None = typer.Option(None, "--tone", help="톤 (기본: .koux.yaml > KOUX_DEFAULT_TONE)"),
     context: str | None = typer.Option(None, "--context", "-c", help="화면·행동 설명"),
+    advise: bool = typer.Option(False, "--advise", help="모호한 도메인 용어가 있으면 비즈니스 맥락 기반 UX 대안까지 추천"),
     as_json: bool = typer.Option(False, "--json", help="결과 JSON을 stdout으로"),
     model: str | None = typer.Option(None, "--model", "-m", help=MODEL_HELP),
 ) -> None:
@@ -62,7 +63,7 @@ def check(
     project = load_project_config(Path.cwd())
     engine = build_engine(settings, project, quiet=True)
     t = resolve_tone(tone, project, settings)
-    result = asyncio.run(engine.polish(text, type_, t, context))
+    result = asyncio.run(engine.polish(text, type_, t, context, advise=advise))
     if as_json:
         typer.echo(result.model_dump_json())
         return
@@ -72,7 +73,123 @@ def check(
         body += f"[dim]수정[/]   [bold green]{escape(result.polished)}[/]\n[dim]이유[/]   {escape(result.reason)}"
     else:
         body += "[dim]수정[/]   [dim]그대로 좋아요[/]" + (f"\n[yellow]{escape(result.reason)}[/]" if result.reason else "")
+    if result.advice:
+        body += f"\n[dim]UX 추천[/] [cyan]{escape(result.advice)}[/]"
     con.print(Panel(body, title=f"koux · {type_.value} · {t.value}", title_align="left", box=box.ROUNDED, border_style="#8B5CF6", expand=False))
+
+
+@app.command()
+def audit(
+    paths: list[Path] = typer.Argument(None, help="검수할 파일 또는 폴더 (생략하면 현재 폴더 또는 --diff)"),
+    diff: bool = typer.Option(False, "--diff", help="git 변경분만 검수"),
+    tone: Tone | None = typer.Option(None, "--tone", help="톤 (기본: .koux.yaml > KOUX_DEFAULT_TONE)"),
+    advise: bool = typer.Option(False, "--advise", help="도메인 모호성이 감지된 문구에 비즈니스 맥락 기반 UX 대안까지 생성"),
+    include_api_docs: bool = typer.Option(False, "--include-api-docs", help="OpenAPI/Swagger·@Api* 문서도 함께 검수"),
+    limit: int = typer.Option(100, "--limit", help="최대 검수 문구 수"),
+    as_json: bool = typer.Option(False, "--json", help="결과 JSON을 stdout으로"),
+    model: str | None = typer.Option(None, "--model", "-m", help=MODEL_HELP),
+) -> None:
+    """파일·폴더 또는 git 변경분의 한국어 UX 문구를 일괄 검수하고 도메인 UX 추천을 출력한다."""
+    from koux.hooks.extract import extract_strings, is_explicitly_included, is_target, is_test_file
+    from koux.hooks.gitscan import scan_git_changes
+    from koux.profile import _files
+    from koux.types import CopyItem
+
+    anchor = (paths[0] if paths else Path.cwd()).resolve()
+    project = load_project_config(anchor if anchor.is_dir() else anchor.parent)
+    settings = load_settings(model)
+    engine = build_engine(settings, project, quiet=True)
+    t = resolve_tone(tone, project, settings)
+
+    items: list[CopyItem] = []
+    seen: set[tuple[str, str]] = set()
+
+    def add_file(p: Path, changed_text: str | None = None) -> None:
+        if len(items) >= limit or not p.is_file() or is_test_file(p, project.root):
+            return
+        opt_in = include_api_docs or is_explicitly_included(p, project)
+        if not opt_in and not is_target(p, project):
+            return
+        try:
+            src = p.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return
+        for fd in extract_strings(p, src, changed_text, include_api_docs=opt_in):
+            if len(items) >= limit:
+                break
+            key = (str(p), fd.text)
+            if key in seen:
+                continue
+            seen.add(key)
+            items.append(CopyItem(
+                id=str(len(items) + 1),
+                text=fd.text,
+                component_type=ComponentType(fd.component_type),
+                context=fd.context,
+                identifier=fd.identifier if fd.component_type == "api_doc" else None,
+                file=str(p),
+                line=fd.line or None,
+            ))
+
+    if diff:
+        for ef in scan_git_changes(project.root):
+            add_file(ef.path, ef.changed_text)
+    else:
+        targets = paths or [Path.cwd()]
+        for target in targets:
+            resolved = target.resolve()
+            if resolved.is_file():
+                add_file(resolved)
+            elif resolved.is_dir():
+                for f in _files(resolved):
+                    add_file(f)
+                    if len(items) >= limit:
+                        break
+
+    con = make_console()
+    if not items:
+        if as_json:
+            typer.echo(json.dumps({"checked_count": 0, "issue_count": 0, "issues": [], "advisories": []}, ensure_ascii=False))
+        else:
+            con.print("[dim]검수할 한국어 문구가 없어요.[/]")
+        return
+
+    with con.status(f"{settings.model}로 {len(items)}건 검수 중…"):
+        res = asyncio.run(engine.audit(items, t, advise=advise))
+
+    if as_json:
+        typer.echo(res.model_dump_json())
+        return
+
+    def rel(p: str | None) -> str:
+        if not p:
+            return ""
+        try:
+            return Path(p).resolve().relative_to(project.root.resolve()).as_posix()
+        except ValueError:
+            return p
+
+    if res.issues:
+        tbl = Table(box=box.SIMPLE_HEAD, title=f"문구 교정 · {res.issue_count}/{res.checked_count}건 ({t.value})", title_justify="left")
+        for col in ("위치", "원문", "수정안", "이유"):
+            tbl.add_column(col)
+        for iss in res.issues:
+            loc = rel(iss.file) + (f":{iss.line}" if iss.line else "")
+            tbl.add_row(escape(loc), escape(iss.original), f"[green]{escape(iss.suggested)}[/]", escape(iss.reason))
+        con.print(tbl)
+    else:
+        con.print(f"[green]{res.checked_count}건 검수 완료 — 고칠 문구가 없어요.[/]")
+
+    if res.advisories:
+        atbl = Table(box=box.SIMPLE_HEAD, title=f"비즈니스 맥락 UX 추천 · {len(res.advisories)}건", title_justify="left")
+        for col in ("위치", "용어/표현", "추천 방향"):
+            atbl.add_column(col)
+        for adv in res.advisories:
+            loc = rel(adv.file) + (f":{adv.line}" if adv.line else "")
+            atbl.add_row(escape(loc), f"[yellow]{escape(adv.term)}[/]", f"[cyan]{escape(adv.suggestion)}[/]")
+        con.print(atbl)
+    if res.failed_ids:
+        con.print(f"[yellow]미검수 {len(res.failed_ids)}건 (모델 응답 실패)[/]")
 
 
 @app.command("eval")
@@ -319,10 +436,16 @@ def _print_profile(con, prof: dict, root: Path) -> None:
     for word, f in (prof.get("words") or {}).items():
         tbl.add_row("단어", escape(word), "", f"{f:.2f}", _stage(f))
     con.print(tbl)
+    if product := prof.get("product"):
+        con.print(f"제품·도메인 요약: [cyan]{escape(product)}[/]")
     terms = prof.get("term_candidates") or []
     if terms:
         con.print("보호할 용어 후보: " + ", ".join(f"{escape(c['term'])}({c['files']}파일·{c['count']}회)" for c in terms))
         con.print("[dim]확정하려면 .koux.yaml 위쪽 terms에 옮기고, 빼려면 ignore_terms에 적으세요.[/]")
+    concepts = prof.get("concepts") or {}
+    if concepts:
+        con.print("추출된 도메인 개념: " + "; ".join(f"{escape(k)}={escape(v)}" for k, v in list(concepts.items())[:8]))
+        con.print("[dim]도메인 용어의 실제 뜻과 권장 표현을 .koux.yaml 위쪽 concepts에 정리하면 UX 추천이 정확해집니다.[/]")
     awk = prof.get("awkward") or {}
     if awk:
         awk_label = {
@@ -331,6 +454,7 @@ def _print_profile(con, prof: dict, root: Path) -> None:
             "ambiguous_adnominal": "모호한 관형어",
             "everyday_for_term": "일상어 치환",
             "ai_punctuation": "AI체 기호(—·「」)",
+            "dev_predicate": "개발자투·직역 서술어",
         }
         detail = ", ".join(f"{awk_label.get(k, k)} {v}건" for k, v in sorted(awk.items(), key=lambda kv: -kv[1]))
         con.print(f"어색한 조어 패턴 {sum(awk.values())}건: {detail}")

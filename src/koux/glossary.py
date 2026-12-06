@@ -30,8 +30,10 @@ class Example(BaseModel):
 class ProjectRules(BaseModel):
     """저장소별 규칙: .koux.yaml에서 만들어 overrides의 "project"로 엔진까지 간다."""
 
+    product: str | None = None  # 제품·도메인 한 줄 요약
     terms: list[str] = []  # 바꾸면 안 되는 용어 (검증에서 강제)
     avoid: dict[str, str] = {}  # 금지어 → 대체어
+    concepts: dict[str, str] = {}  # 도메인 용어 → 실제 비즈니스 의미·권장 UX 표기
     guidance: list[str] = []  # 관례 지시문 (따라갈 정도만큼)
     samples: list[str] = []  # 이 프로젝트의 기존 문구 예
 

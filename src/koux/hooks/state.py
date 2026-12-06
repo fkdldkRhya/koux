@@ -29,6 +29,7 @@ class PendingIssue(BaseModel):
     refs: list[str] = []
     baseline_count: int = 1
     delivered: bool = False
+    advice: str | None = None
 
     @staticmethod
     def make_key(file: str, original: str) -> str:

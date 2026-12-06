@@ -37,6 +37,12 @@ _GENERIC_KEYS = frozenset({"description", "summary", "text", "message", "title",
 Kind = Literal["jsx_text", "string", "template", "json_value"]
 
 
+_INTERNAL_TOOL_DIRS = frozenset({"migrator", "migrations", "transform", "scripts", "tools", "cli", "seeds", "seed"})
+_SURFACE_LABEL = {"web_ui": "화면 UI", "internal_tool": "내부 도구·이관 로그", "api_doc": "API 문서"}
+_HEADING_RE = re.compile(r"<h[1-4][^>]*>([^<]{2,40})</h[1-4]>")
+_LABEL_MAP_RE = re.compile(r"\b([A-Z][A-Z0-9_]{2,20})\s*(?::\s*Record<[^>]+>)?\s*=\s*\{([^}]{4,300})\}")
+
+
 @dataclass
 class Found:
     text: str
@@ -45,6 +51,7 @@ class Found:
     kind: Kind
     identifier: str | None = None
     component_type: str = "auto"
+    surface: str = "web_ui"
 
 
 def _rel(path: Path, root: Path) -> str:
@@ -532,6 +539,53 @@ def _extract(path: Path, src: str) -> list[tuple[str, int, Kind, str | None]]:
     return [(t, off, kind, _infer_code_identifier(src, off, kind)) for t, off, kind in _scan_code(src, jsx=Path(path).suffix not in _NO_JSX)]
 
 
+def _classify_surface(path: Path, comp: str, snippet: str) -> str:
+    if comp == "api_doc":
+        return "api_doc"
+    parts = {p.lower() for p in Path(path).parts[:-1]}
+    if parts & _INTERNAL_TOOL_DIRS or "migrator" in Path(path).as_posix().lower():
+        return "internal_tool"
+    if re.search(r"\b(?:issue|issues\.push)\s*\(", snippet) and ("sheet" in snippet or "importKey" in snippet or "legacyKey" in snippet):
+        return "internal_tool"
+    return "web_ui"
+
+
+def _collect_label_maps(src: str) -> dict[str, str]:
+    maps: dict[str, str] = {}
+    for m in _LABEL_MAP_RE.finditer(src):
+        name, body = m.group(1), " ".join(m.group(2).split())
+        if HANGUL.search(body):
+            maps[name] = body[:180]
+    return maps
+
+
+_GENERIC_TAGS = frozenset({"p", "a", "b", "i", "span", "div", "li", "ul", "ol", "td", "th", "tr", "h1", "h2", "h3", "h4", "label", "section", "article"})
+
+
+def _build_context(
+    path: Path, lines: list[str], line: int, surface: str, ident: str | None, label_maps: dict[str, str]
+) -> str:
+    window = "\n".join(lines[max(0, line - 6) : line + 5])
+    meta = [f"파일: {Path(path).name}", _SURFACE_LABEL.get(surface, surface)]
+    if ident and surface != "api_doc" and ident.lower() not in _GENERIC_TAGS:
+        meta.append(f"키: {ident}")
+    extras: list[str] = []
+    # 창 안에서 참조하는 한글 라벨 맵(예: JOB_KO[k]) 정의를 함께 붙인다
+    for map_name, map_body in label_maps.items():
+        if map_name in window:
+            extras.append(f"참고 라벨({map_name}): {map_body}")
+            break
+    # 창 바로 위쪽(6~20줄 전)에 섹션 제목(<h1>~<h4>)이 있으면 추가
+    if not _HEADING_RE.search(window):
+        above = "\n".join(lines[max(0, line - 20) : max(0, line - 6)])
+        headings = _HEADING_RE.findall(above)
+        if headings:
+            extras.append(f"섹션: {headings[-1].strip()}")
+    header = "[" + " · ".join(meta) + "]"
+    parts = [header, *extras, window]
+    return "\n".join(p for p in parts if p)
+
+
 def extract_strings(
     path: Path, full_text: str, changed_text: str | None = None, *, include_api_docs: bool = False
 ) -> list[Found]:
@@ -550,6 +604,7 @@ def extract_strings(
         else:
             src, lo, hi, snippet_only = changed_text, 0, len(changed_text), True
     api_spans = [] if Path(path).suffix == ".json" else _api_decorator_spans(src)
+    label_maps = {} if Path(path).suffix == ".json" else _collect_label_maps(src)
     lines = src.splitlines()
     seen: set[tuple[str, int]] = set()
     out: list[Found] = []
@@ -568,11 +623,13 @@ def extract_strings(
         if (text, shown_line) in seen:
             continue
         seen.add((text, shown_line))
-        ctx = "\n".join(lines[max(0, line - 6) : line + 5])
         comp = "api_doc" if (file_is_api_doc or in_api_dec) else "auto"
         if comp == "api_doc" and ident is None and kind in ("string", "template"):
             ident = _infer_api_doc_identifier(src, off)
-        out.append(Found(text=text, line=shown_line, context=ctx, kind=kind, identifier=ident, component_type=comp))
+        window = "\n".join(lines[max(0, line - 6) : line + 5])
+        surface = _classify_surface(path, comp, window)
+        ctx = _build_context(path, lines, line, surface, ident, label_maps)
+        out.append(Found(text=text, line=shown_line, context=ctx, kind=kind, identifier=ident, component_type=comp, surface=surface))
     return out
 
 
