@@ -25,7 +25,7 @@ from koux.adapters import registry
 from koux.adapters.base import ModelAdapter
 from koux.config import Settings
 from koux.engine import Engine
-from koux.gate import CopyGate, EncoderGate
+from koux.gate import CopyGate, load_gate
 from koux.glossary import load_glossary
 from koux.placeholders import placeholder_multiset, protect
 from koux.types import ComponentType, CopyItem, Tone
@@ -58,7 +58,13 @@ class CountingAdapter(ModelAdapter):
 
 
 def load_eval_rows(path: Path) -> list[dict[str, Any]]:
-    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    raw = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    rows: list[dict[str, Any]] = []
+    for idx, r in enumerate(raw, 1):
+        lbl = r.get("label")
+        if isinstance(lbl, int):
+            lbl = "change" if lbl == 1 else "keep"
+        rows.append({**r, "id": str(r.get("id") or f"r{idx:03d}"), "label": lbl})
     return rows
 
 
@@ -89,6 +95,7 @@ async def run_mode(
         "checked": 0,
         "l3_hits": 0,
         "avoid_hits": 0,
+        "contract_hits": 0,
         "gate_hits": 0,
         "skipped": 0,
         "to_model": 0,
@@ -121,6 +128,7 @@ async def run_mode(
                 gate_stats["checked"] += int(d.get("checked", 0))
                 gate_stats["l3_hits"] += int(d.get("l3_hits", 0))
                 gate_stats["avoid_hits"] += int(d.get("avoid_hits", 0))
+                gate_stats["contract_hits"] += int(d.get("contract_hits", 0))
                 gate_stats["gate_hits"] += int(d.get("gate_hits", 0))
                 gate_stats["skipped"] += int(d.get("skipped", 0))
                 gate_stats["to_model"] += int(d.get("to_model", 0))
@@ -229,12 +237,14 @@ async def run_mode(
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--eval-set", type=Path, default=ROOT / "eval" / "naturalness.jsonl")
-    ap.add_argument("--gate-model", type=Path, required=True)
-    ap.add_argument("--threshold", type=float, default=0.65)
+    ap.add_argument("--gate-model", type=Path, default=None)
+    ap.add_argument("--threshold", type=float, default=0.70)
     ap.add_argument("--model", type=str, default=None, help="Ollama 모델명 오버라이드 (기본: Settings().model)")
     ap.add_argument("--batch-size", type=int, default=5)
     ap.add_argument("--concurrency", type=int, default=2)
     ap.add_argument("--no-verify", action="store_true")
+    ap.add_argument("--mode", choices=("both", "llm_only", "gated"), default="both")
+    ap.add_argument("--baseline-json", type=Path, default=None, help="이전 llm_only 결과 JSON 재사용 경로")
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
 
@@ -251,51 +261,70 @@ def main() -> None:
     settings = base_settings.model_copy(update=updates)
 
     print(
-        f"[bench] eval_set={args.eval_set} (n={len(rows)}), llm={settings.model}, "
+        f"[bench] eval_set={args.eval_set} (n={len(rows)}), mode={args.mode}, llm={settings.model}, "
         f"batch={settings.batch_size}, verify={settings.verify}",
         flush=True,
     )
 
-    print("[bench] 1/2 Running LLM-only baseline...", flush=True)
-    baseline = asyncio.run(
-        run_mode("llm_only", rows, settings, gate=None, threshold=args.threshold, verify=settings.verify)
-    )
-    print(
-        f"  LLM-only: wall={baseline['wall_seconds']}s | calls={baseline['llm_calls']} | "
-        f"recall={baseline['tp']}/{baseline['change_total']} ({baseline['recall']*100:.1f}%) | "
-        f"overcorr={baseline['fp']}/{baseline['keep_total']} ({baseline['overcorrection_rate']*100:.1f}%) | "
-        f"F1={baseline['f1']:.3f}",
-        flush=True,
-    )
+    baseline: dict[str, Any] | None = None
+    if args.mode in ("both", "llm_only"):
+        print("[bench] Running LLM-only baseline...", flush=True)
+        baseline = asyncio.run(
+            run_mode("llm_only", rows, settings, gate=None, threshold=args.threshold, verify=settings.verify)
+        )
+        print(
+            f"  LLM-only: wall={baseline['wall_seconds']}s | calls={baseline['llm_calls']} | "
+            f"recall={baseline['tp']}/{baseline['change_total']} ({baseline['recall']*100:.1f}%) | "
+            f"overcorr={baseline['fp']}/{baseline['keep_total']} ({baseline['overcorrection_rate']*100:.1f}%) | "
+            f"F1={baseline['f1']:.3f}",
+            flush=True,
+        )
+    elif args.baseline_json and args.baseline_json.is_file():
+        prev = json.loads(args.baseline_json.read_text(encoding="utf-8"))
+        baseline = prev.get("llm_only", prev)
 
-    print(f"[bench] 2/2 Loading EncoderGate({args.gate_model}) & running Gated pipeline (thr={args.threshold})...", flush=True)
-    t_load = time.perf_counter()
-    gate = EncoderGate(args.gate_model)
-    gate_load_seconds = round(time.perf_counter() - t_load, 2)
-    gated = asyncio.run(
-        run_mode("l3_gate_llm", rows, settings, gate=gate, threshold=args.threshold, verify=settings.verify)
-    )
-    gated["gate_load_seconds"] = gate_load_seconds
+    gated: dict[str, Any] | None = None
+    if args.mode in ("both", "gated"):
+        if args.gate_model is None:
+            raise SystemExit("--gate-model is required for mode=both or mode=gated")
+        print(f"[bench] Loading gate ({args.gate_model}) & running Gated pipeline (thr={args.threshold})...", flush=True)
+        t_load = time.perf_counter()
+        gate = load_gate(args.gate_model)
+        gate_load_seconds = round(time.perf_counter() - t_load, 3)
+        gated = asyncio.run(
+            run_mode("l3_gate_llm", rows, settings, gate=gate, threshold=args.threshold, verify=settings.verify)
+        )
+        gated["gate_load_seconds"] = gate_load_seconds
+        gated["gate_class"] = type(gate).__name__
 
-    speedup = round(baseline["wall_seconds"] / max(0.01, gated["wall_seconds"]), 2)
-    items_saved_pct = round(100.0 * gated["items_skipped"] / max(1, len(rows)), 1)
-    calls_saved_pct = round(
-        100.0 * (baseline["llm_calls"] - gated["llm_calls"]) / max(1, baseline["llm_calls"]), 1
+    speedup = (
+        round(baseline["wall_seconds"] / max(0.01, gated["wall_seconds"]), 2)
+        if (baseline and gated)
+        else None
     )
-    print(
-        f"  L3+Gate+LLM: wall={gated['wall_seconds']}s (speedup {speedup}x, gate_load={gate_load_seconds}s) | "
-        f"calls={gated['llm_calls']} (-{calls_saved_pct}%) | "
-        f"items_sent={gated['items_sent_to_llm']}/{len(rows)} (-{items_saved_pct}%) | "
-        f"recall={gated['tp']}/{gated['change_total']} ({gated['recall']*100:.1f}%) | "
-        f"overcorr={gated['fp']}/{gated['keep_total']} ({gated['overcorrection_rate']*100:.1f}%) | "
-        f"F1={gated['f1']:.3f}",
-        flush=True,
+    items_saved_pct = round(100.0 * gated["items_skipped"] / max(1, len(rows)), 1) if gated else None
+    calls_saved_pct = (
+        round(100.0 * (baseline["llm_calls"] - gated["llm_calls"]) / max(1, baseline["llm_calls"]), 1)
+        if (baseline and gated)
+        else None
     )
+    if gated is not None:
+        sp_str = f"speedup {speedup}x, " if speedup is not None else ""
+        cs_str = f" (-{calls_saved_pct}%)" if calls_saved_pct is not None else ""
+        print(
+            f"  L3+Gate+LLM [{gated['gate_class']}]: wall={gated['wall_seconds']}s ({sp_str}gate_load={gated['gate_load_seconds']}s) | "
+            f"calls={gated['llm_calls']}{cs_str} | "
+            f"items_sent={gated['items_sent_to_llm']}/{len(rows)} (-{items_saved_pct}%) | "
+            f"recall={gated['tp']}/{gated['change_total']} ({gated['recall']*100:.1f}%) | "
+            f"overcorr={gated['fp']}/{gated['keep_total']} ({gated['overcorrection_rate']*100:.1f}%) | "
+            f"F1={gated['f1']:.3f}",
+            flush=True,
+        )
 
     summary = {
         "eval_set": str(args.eval_set),
         "llm_model": settings.model,
-        "gate_model": str(args.gate_model),
+        "gate_model": str(args.gate_model) if args.gate_model else None,
         "threshold": args.threshold,
         "verify": settings.verify,
         "batch_size": settings.batch_size,

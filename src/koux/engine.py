@@ -7,7 +7,7 @@ from typing import Protocol
 
 from koux.adapters.base import AdapterError, ModelAdapter
 from koux.config import Settings
-from koux.gate import CopyGate
+from koux.gate import CopyGate, detect_gate_bypass
 from koux.glossary import Glossary, merge_glossary
 from koux.jsonparse import extract_json
 from koux.naturalness import detect_awkward, detect_ux_advisories, format_hint
@@ -314,8 +314,10 @@ class Engine:
         self.gate = gate
         self._sem = asyncio.Semaphore(settings.max_concurrency)
 
-    def _apply_gate(self, todo: list["_Work"], glossary: Glossary, trace: Trace, threshold: float) -> list["_Work"]:
-        """Layer 3 결정적 신호·금지어를 우선 통과시키고, 나머지는 Layer 4 게이트로 LLM 호출 여부를 가른다."""
+    def _apply_gate(
+        self, todo: list["_Work"], tone: Tone, glossary: Glossary, trace: Trace, threshold: float
+    ) -> list["_Work"]:
+        """Layer 3 결정적 신호·금지어·톤/컴포넌트 계약 위반을 우선 통과시키고, 나머지는 Layer 4 게이트로 가른다."""
         if self.gate is None or not todo:
             return todo
         avoid = glossary.project.avoid if glossary.project else {}
@@ -323,6 +325,7 @@ class Engine:
         to_score: list[_Work] = []
         l3_hits = 0
         avoid_hits = 0
+        contract_hits = 0
         with trace.step("gate") as d:
             for w in todo:
                 if detect_awkward(w.item.text, w.item.component_type):
@@ -331,6 +334,9 @@ class Engine:
                 elif avoid and any(bad in w.item.text for bad in avoid):
                     routed.append(w)
                     avoid_hits += 1
+                elif detect_gate_bypass(w.item.text, w.item.component_type, tone):
+                    routed.append(w)
+                    contract_hits += 1
                 else:
                     to_score.append(w)
             gate_hits = 0
@@ -352,6 +358,7 @@ class Engine:
                 checked=len(todo),
                 l3_hits=l3_hits,
                 avoid_hits=avoid_hits,
+                contract_hits=contract_hits,
                 gate_hits=gate_hits,
                 skipped=skipped,
                 to_model=len(routed),
@@ -377,7 +384,7 @@ class Engine:
             d.update(total=len(works), to_model=len(todo))
         if self.gate is not None and todo:
             thr = self.settings.gate_threshold if gate_threshold is None else gate_threshold
-            todo = self._apply_gate(todo, glossary, trace, thr)
+            todo = self._apply_gate(todo, tone, glossary, trace, thr)
         bs = max(1, self.settings.batch_size)
         batches = [todo[i : i + bs] for i in range(0, len(todo), bs)]
         verify = self.settings.verify if verify is None else verify

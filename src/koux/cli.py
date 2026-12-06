@@ -35,9 +35,9 @@ def build_engine(settings: Settings, project: ProjectConfig | None = None, *, qu
     recorder = Recorder(level, make_console(), settings.log_file)
     gate = None
     if settings.gate_model is not None:
-        from koux.gate import EncoderGate
+        from koux.gate import load_gate
 
-        gate = EncoderGate(settings.gate_model)
+        gate = load_gate(settings.gate_model)
     return Engine(adapter, glossary, settings, recorder, gate=gate)
 
 

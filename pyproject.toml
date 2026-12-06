@@ -18,6 +18,13 @@ dependencies = [
     "typer>=0.29.3",
 ]
 
+[project.optional-dependencies]
+gate = [
+    "numpy>=1.26.0",
+    "onnxruntime>=1.20.0",
+    "tokenizers>=0.20.0",
+]
+
 [project.scripts]
 koux = "koux.cli:app"
 

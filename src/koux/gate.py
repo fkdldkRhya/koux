@@ -1,13 +1,38 @@
 """Layer 4 인코더 게이트: 경량 한국어 판별기로 자연스러운 문구의 불필요한 LLM 호출을 줄인다.
 
-`torch`/`transformers`는 코어 런타임의 필수 의존성이 아니므로 `EncoderGate` 생성 시에만 지연 임포트한다.
+ONNX Runtime(`OnnxEncoderGate`) 경로는 `torch`/`transformers` 없이 `onnxruntime` + `tokenizers` + `numpy`만으로
+동작한다(`pip install 'koux[gate]'`). PyTorch 체크포인트 디렉터리가 주어지면 `EncoderGate`로 폴백한다.
 """
 
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Protocol, Sequence
+
+from koux.types import ComponentType, Tone
+
+_CASUAL_END = re.compile(r"(?:해요|어요|아요|예요|이에요|네요|군요|할까요|볼까요|줄까요|세요)[.!?]?$")
+_EMOJI_OR_CASUAL_B2B = re.compile(
+    r"[\U0001F300-\U0001FAFF\u2600-\u27BF]|(?<![가-힣])(?:앗!|어머!|헐|ㅋㅋ|ㅎㅎ|비번)(?![가-힣])"
+)
+_INFORMAL_FOR_FORMAL = re.compile(
+    r"[\U0001F300-\U0001FAFF\u2600-\u27BF]|!$|(?<![가-힣])(?:비번|앗!|틀림)(?![가-힣])"
+)
+_BUTTON_SENTENCE_END = re.compile(r"(?:합니다|해요|하세요|하십시오|됩니다|습니다|세요)[.!?]?$")
+_PLACEHOLDER_ELLIPSIS = re.compile(r"(?:\.{3}|…)\s*$")
+
+
+def _ends_hapsyo(text: str) -> bool:
+    """문장이 합쇼체 종결어미('-ㅂ니다/-ㅂ니까/-하십시오/-바랍니다')로 끝나는지 판별한다."""
+    core = text.strip().rstrip(".!?")
+    if core.endswith(("하십시오", "바랍니다")):
+        return True
+    if len(core) >= 3 and core.endswith(("니다", "니까")):
+        ch = core[-3]
+        return "가" <= ch <= "힣" and (ord(ch) - 0xAC00) % 28 == 17  # 받침 'ㅂ'
+    return False
 
 
 def format_gate_input(text: str, component_type: str | None = None) -> str:
@@ -18,6 +43,27 @@ def format_gate_input(text: str, component_type: str | None = None) -> str:
     return f"[ui:{comp}] {text.strip()}"
 
 
+def detect_gate_bypass(text: str, component_type: ComponentType, tone: Tone) -> str | None:
+    """톤·컴포넌트 계약 위반이 명백하면 톤-중립 인코더 게이트를 우회할 사유 코드를 돌려준다."""
+    s = text.strip()
+    if not s:
+        return None
+    if component_type == ComponentType.BUTTON and (_BUTTON_SENTENCE_END.search(s) or _ends_hapsyo(s)):
+        return "comp:button_sentence"
+    if component_type == ComponentType.PLACEHOLDER and _PLACEHOLDER_ELLIPSIS.search(s):
+        return "comp:placeholder_ellipsis"
+    if tone == Tone.FRIENDLY and _ends_hapsyo(s):
+        return "tone:friendly_formal_end"
+    if tone == Tone.FORMAL:
+        if _CASUAL_END.search(s):
+            return "tone:formal_casual_end"
+        if _INFORMAL_FOR_FORMAL.search(s):
+            return "tone:formal_informal"
+    if tone == Tone.B2B and _EMOJI_OR_CASUAL_B2B.search(s):
+        return "tone:b2b_casual"
+    return None
+
+
 class CopyGate(Protocol):
     """문구 배치에 대해 어색함 확률(0.0~1.0)을 매기는 게이트 인터페이스."""
 
@@ -26,8 +72,117 @@ class CopyGate(Protocol):
         ...
 
 
+def _resolve_onnx_files(model_path: Path) -> tuple[Path, Path, dict]:
+    """ONNX 모델 파일, tokenizer.json, gate_meta.json(선택)을 찾는다."""
+    if not model_path.exists():
+        raise FileNotFoundError(f"게이트 모델 경로를 찾을 수 없습니다: {model_path}")
+
+    meta: dict = {}
+    if model_path.is_file():
+        onnx_file = model_path
+        base_dir = model_path.parent
+        meta_path = base_dir / "gate_meta.json"
+        if meta_path.is_file():
+            try:
+                raw = json.loads(meta_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    meta = raw
+            except (OSError, ValueError):
+                pass
+    else:
+        base_dir = model_path
+        meta_path = base_dir / "gate_meta.json"
+        if meta_path.is_file():
+            try:
+                raw = json.loads(meta_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    meta = raw
+            except (OSError, ValueError):
+                pass
+        candidates = []
+        if isinstance(meta.get("onnx_file"), str):
+            candidates.append(base_dir / meta["onnx_file"])
+        candidates.extend([base_dir / "model_int8.onnx", base_dir / "model.onnx"])
+        onnx_file = next((c for c in candidates if c.is_file()), None)
+        if onnx_file is None:
+            raise FileNotFoundError(f"ONNX 모델 파일(model_int8.onnx/model.onnx)을 찾을 수 없습니다: {base_dir}")
+
+    tok_file = base_dir / "tokenizer.json"
+    if not tok_file.is_file():
+        raise FileNotFoundError(f"토크나이저 파일(tokenizer.json)을 찾을 수 없습니다: {tok_file}")
+    return onnx_file, tok_file, meta
+
+
+class OnnxEncoderGate:
+    """`torch` 없이 `onnxruntime` + `tokenizers` + `numpy`만으로 동작하는 경량 Layer 4 게이트."""
+
+    def __init__(
+        self,
+        model_path: str | Path,
+        *,
+        providers: Sequence[str] | None = None,
+        max_len: int | None = None,
+        batch_size: int = 32,
+        intra_op_threads: int | None = None,
+    ) -> None:
+        try:
+            import numpy as np
+            import onnxruntime as ort
+            from tokenizers import Tokenizer
+        except ImportError as exc:
+            raise RuntimeError(
+                "OnnxEncoderGate를 사용하려면 onnxruntime, tokenizers, numpy가 필요합니다 "
+                "(예: `pip install 'koux[gate]'`)."
+            ) from exc
+
+        onnx_file, tok_file, meta = _resolve_onnx_files(Path(model_path))
+        self._np = np
+        self.model_path = onnx_file
+        self.batch_size = max(1, batch_size)
+        meta_max_len = meta.get("max_len") if isinstance(meta.get("max_len"), int) else 160
+        self.max_len = max_len or meta_max_len
+
+        opts = ort.SessionOptions()
+        opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        if intra_op_threads is not None and intra_op_threads > 0:
+            opts.intra_op_num_threads = intra_op_threads
+
+        selected_providers = list(providers) if providers is not None else ["CPUExecutionProvider"]
+        self.session = ort.InferenceSession(str(onnx_file), sess_options=opts, providers=selected_providers)
+        self._input_names = {inp.name for inp in self.session.get_inputs()}
+        self._output_name = self.session.get_outputs()[0].name
+
+        tok = Tokenizer.from_file(str(tok_file))
+        tok.enable_truncation(max_length=self.max_len)
+        pad_id = tok.token_to_id("[PAD]")
+        tok.enable_padding(pad_id=pad_id if pad_id is not None else 0, pad_token="[PAD]")
+        self.tokenizer = tok
+
+    def score_batch(self, items: Sequence[tuple[str, str | None]]) -> list[float]:
+        if not items:
+            return []
+        np = self._np
+        texts = [format_gate_input(text, comp) for text, comp in items]
+        probs: list[float] = []
+        for i in range(0, len(texts), self.batch_size):
+            chunk = texts[i : i + self.batch_size]
+            encs = self.tokenizer.encode_batch(chunk)
+            feed: dict[str, object] = {
+                "input_ids": np.asarray([e.ids for e in encs], dtype=np.int64),
+                "attention_mask": np.asarray([e.attention_mask for e in encs], dtype=np.int64),
+            }
+            if "token_type_ids" in self._input_names:
+                feed["token_type_ids"] = np.asarray([e.type_ids for e in encs], dtype=np.int64)
+            logits = self.session.run([self._output_name], feed)[0]
+            shifted = logits - np.max(logits, axis=-1, keepdims=True)
+            exp = np.exp(shifted)
+            p1 = (exp / np.sum(exp, axis=-1, keepdims=True))[:, 1]
+            probs.extend(float(p) for p in p1.tolist())
+        return probs
+
+
 class EncoderGate:
-    """로컬 HuggingFace 시퀀스 분류 체크포인트(예: KoELECTRA) 기반 Layer 4 게이트."""
+    """로컬 HuggingFace PyTorch 시퀀스 분류 체크포인트(예: KoELECTRA) 기반 Layer 4 게이트."""
 
     def __init__(
         self,
@@ -43,7 +198,7 @@ class EncoderGate:
         except ImportError as exc:
             raise RuntimeError(
                 "EncoderGate를 사용하려면 torch와 transformers가 필요합니다 "
-                "(예: `pip install torch transformers`)."
+                "(경량 ONNX 모델은 `pip install 'koux[gate]'`로 실행할 수 있습니다)."
             ) from exc
 
         path = Path(model_dir)
@@ -105,3 +260,32 @@ class EncoderGate:
                 p1 = torch.softmax(logits, dim=-1)[:, 1].detach().cpu().tolist()
                 probs.extend(float(p) for p in p1)
         return probs
+
+
+def is_onnx_gate_path(model_path: str | Path) -> bool:
+    """주어진 경로가 ONNX 게이트(파일 또는 디렉터리)인지 판별한다."""
+    path = Path(model_path)
+    if path.suffix.lower() == ".onnx":
+        return True
+    if path.is_dir():
+        if (path / "model_int8.onnx").is_file() or (path / "model.onnx").is_file():
+            return True
+        meta_path = path / "gate_meta.json"
+        if meta_path.is_file():
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                if isinstance(meta, dict) and meta.get("format") == "onnx":
+                    return True
+            except (OSError, ValueError):
+                pass
+    return False
+
+
+def load_gate(model_path: str | Path, **kwargs) -> CopyGate:
+    """경로 형식을 자동 판별해 ONNX(`OnnxEncoderGate`) 또는 PyTorch(`EncoderGate`) 게이트를 로드한다."""
+    path = Path(model_path)
+    if not path.exists():
+        raise FileNotFoundError(f"게이트 모델 경로를 찾을 수 없습니다: {path}")
+    if is_onnx_gate_path(path):
+        return OnnxEncoderGate(path, **kwargs)
+    return EncoderGate(path, **kwargs)
