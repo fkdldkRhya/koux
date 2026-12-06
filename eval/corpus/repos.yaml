@@ -103,3 +103,80 @@ repos:
     track: track_a_kr_native
     expected_spdx: MIT
     notes: "NHN TOAST UI markdown editor (apps/editor/src/i18n/ko-kr.ts)"
+
+  # --- Batch 2: Direct-PR Pre-AI MIT/Apache-2.0 UI repos (verified 2026-12-06) ---
+  - repo: ether/etherpad
+    track: track_b_i18n
+    expected_spdx: Apache-2.0
+    notes: "Collaborative web editor (src/locales/ko.json, direct PRs)"
+
+  - repo: formkit/formkit
+    track: track_b_i18n
+    expected_spdx: MIT
+    notes: "Vue form framework (packages/i18n/src/locales/ko.ts, validation/UI copy)"
+
+  - repo: logaretm/vee-validate
+    track: track_b_i18n
+    expected_spdx: MIT
+    notes: "Vue form validation messages (packages/i18n/src/locale/ko.json)"
+
+  - repo: umputun/remark42
+    track: track_b_i18n
+    expected_spdx: MIT
+    notes: "Self-hosted comment engine UI (frontend/apps/remark42/app/locales/ko.json)"
+
+  - repo: summernote/summernote
+    track: track_b_i18n
+    expected_spdx: MIT
+    notes: "Korean-founded WYSIWYG editor (src/lang/summernote-ko-KR.js)"
+
+  - repo: rsuite/rsuite
+    track: track_b_i18n
+    expected_spdx: MIT
+    notes: "React UI component library (src/locales/ko_KR.ts)"
+
+  - repo: gitalk/gitalk
+    track: track_b_i18n
+    expected_spdx: MIT
+    notes: "GitHub-based comment widget UI (src/i18n/ko.json)"
+
+  - repo: youzan/vant
+    track: track_b_i18n
+    expected_spdx: MIT
+    notes: "Mobile Vue UI component library (ko-KR.ts)"
+
+  - repo: arco-design/arco-design-vue
+    track: track_b_i18n
+    expected_spdx: MIT
+    notes: "Vue enterprise UI library (ko-kr.ts)"
+
+  - repo: vuepress-theme-hope/vuepress-theme-hope
+    track: track_b_i18n
+    expected_spdx: MIT
+    notes: "VuePress web UI & plugin locales (ko.ts)"
+
+  - repo: denysdovhan/vacuum-card
+    track: track_b_i18n
+    expected_spdx: MIT
+    notes: "Home Assistant UI card (ko.json)"
+
+  - repo: FarmBot/Farmbot-Web-App
+    track: track_b_i18n
+    expected_spdx: MIT
+    notes: "TypeScript web application UI (ko.json)"
+
+  - repo: select2/select2
+    track: track_b_i18n
+    expected_spdx: MIT
+    notes: "Select box UI widget (i18n/ko.js)"
+
+  - repo: line/abc-user-feedback
+    track: track_a_kr_native
+    expected_spdx: Apache-2.0
+    notes: "LINE ABC User Feedback web app"
+
+  - repo: daangn/codepocket
+    track: track_a_kr_native
+    expected_spdx: Apache-2.0
+    notes: "Daangn Korean developer web app"
+

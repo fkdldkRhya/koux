@@ -1,0 +1,381 @@
+#!/usr/bin/env python3
+"""Pilot Korean UX defect encoder gate trainer & evaluator (Apple MPS / CUDA / CPU).
+
+Trains a permissive-license Korean bidirectional encoder
+(`monologg/koelectra-base-v3-discriminator`, Apache-2.0, ~110M) on a repo-stratified
+`train.jsonl` and evaluates strictly on held-out `test.jsonl` (zero repo leakage),
+comparing directly against `rules-only` (`koux.naturalness.detect_awkward`) and
+a TF-IDF + LogisticRegression linear baseline.
+
+Run with the isolated training venv:
+  .private-data/.venv-train/bin/python eval/corpus/train_encoder.py \
+    --data .private-data/corpus_v2/baseline \
+    --out .private-data/corpus_v2/encoder_v1
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import random
+import sys
+import time
+from collections import Counter, defaultdict
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import torch
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import average_precision_score, roc_auc_score
+from torch.utils.data import DataLoader, Dataset
+from transformers import AutoModelForSequenceClassification, AutoTokenizer, get_linear_schedule_with_warmup
+
+# Import eval_baseline helpers directly without requiring editable install in .venv-train
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from eval_baseline import evaluate_predictions, evaluate_rules_only, wilson_ci  # noqa: E402
+
+
+DEFAULT_MODEL = "monologg/koelectra-base-v3-discriminator"  # Apache-2.0
+
+
+def set_seed(seed: int) -> None:
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+
+
+def format_input(ex: dict[str, Any], *, use_context: bool = True) -> str:
+    txt = ex["text"].strip()
+    if not use_context:
+        return txt
+    dom = ex.get("domain", "ui")
+    comp = ex.get("component_type", "general")
+    return f"[{dom}:{comp}] {txt}"
+
+
+def split_train_val_by_repo(
+    train_rows: list[dict[str, Any]],
+    val_ratio: float = 0.22,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
+    """Hold out whole repo(s) inside train for threshold & early-stopping selection."""
+    by_repo: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    pos_by_repo: Counter[str] = Counter()
+    for ex in train_rows:
+        by_repo[ex["repo"]].append(ex)
+        if ex["label"] == 1:
+            pos_by_repo[ex["repo"]] += 1
+
+    if len(by_repo) <= 2:
+        # Stratified fallback if too few repos
+        pos = [r for r in train_rows if r["label"] == 1]
+        neg = [r for r in train_rows if r["label"] == 0]
+        vp = max(1, round(len(pos) * val_ratio))
+        vn = max(1, round(len(neg) * val_ratio))
+        return pos[vp:] + neg[vn:], pos[:vp] + neg[:vn], ["<stratified>"]
+
+    total_pos = sum(pos_by_repo.values())
+    target_pos = max(2, round(total_pos * val_ratio))
+    repos_sorted = sorted(by_repo.keys(), key=lambda r: (-pos_by_repo[r], -len(by_repo[r]), r))
+    anchor = repos_sorted[0]  # keep largest repo in fit split
+
+    val_repos: set[str] = set()
+    val_pos = 0
+    for r in sorted(repos_sorted[1:], key=lambda x: (-pos_by_repo[x], x)):
+        if pos_by_repo[r] == 0:
+            continue
+        if val_pos + pos_by_repo[r] <= total_pos * 0.4 or not val_repos:
+            val_repos.add(r)
+            val_pos += pos_by_repo[r]
+            if val_pos >= target_pos:
+                break
+
+    if not val_repos:
+        val_repos.add(repos_sorted[-1])
+
+    fit = [ex for ex in train_rows if ex["repo"] not in val_repos]
+    val = [ex for ex in train_rows if ex["repo"] in val_repos]
+    return fit, val, sorted(val_repos)
+
+
+class TextClsDataset(Dataset):
+    def __init__(self, rows: list[dict[str, Any]], tokenizer: Any, max_len: int = 160, use_context: bool = True) -> None:
+        self.texts = [format_input(r, use_context=use_context) for r in rows]
+        self.labels = [int(r["label"]) for r in rows]
+        self.enc = tokenizer(
+            self.texts,
+            truncation=True,
+            padding="max_length",
+            max_length=max_len,
+            return_tensors="pt",
+        )
+
+    def __len__(self) -> int:
+        return len(self.labels)
+
+    def __getitem__(self, idx: int) -> dict[str, torch.Tensor]:
+        item = {k: v[idx] for k, v in self.enc.items()}
+        item["labels"] = torch.tensor(self.labels[idx], dtype=torch.long)
+        return item
+
+
+def pick_thresholds(y_true: list[int], probs: list[float]) -> dict[str, float]:
+    """Select two operating thresholds strictly on validation probabilities."""
+    best_f1_t = 0.5
+    best_f1 = -1.0
+
+    low_fpr_t = 0.5
+    low_fpr_best_rec = -1.0
+
+    y_arr = np.asarray(y_true)
+    p_arr = np.asarray(probs)
+    pos_n = int((y_arr == 1).sum())
+    neg_n = int((y_arr == 0).sum())
+
+    for t in np.linspace(0.05, 0.95, 91):
+        pred = (p_arr >= t).astype(int)
+        tp = int(((pred == 1) & (y_arr == 1)).sum())
+        fp = int(((pred == 1) & (y_arr == 0)).sum())
+        rec = tp / pos_n if pos_n else 0.0
+        prec = tp / (tp + fp) if (tp + fp) else 0.0
+        fpr = fp / neg_n if neg_n else 0.0
+        f1 = (2 * prec * rec / (prec + rec)) if (prec + rec) else 0.0
+
+        if f1 > best_f1:
+            best_f1 = f1
+            best_f1_t = float(round(t, 3))
+        if fpr <= 0.10 and rec >= low_fpr_best_rec:
+            low_fpr_best_rec = rec
+            low_fpr_t = float(round(t, 3))
+
+    return {"best_f1": best_f1_t, "low_fpr_10pct": low_fpr_t}
+
+
+def score_probs(examples: list[dict[str, Any]], probs: list[float], thresholds: dict[str, float]) -> dict[str, Any]:
+    y = [int(ex["label"]) for ex in examples]
+    roc = float(roc_auc_score(y, probs)) if len(set(y)) > 1 else 0.0
+    pr = float(average_precision_score(y, probs)) if len(set(y)) > 1 else 0.0
+    out: dict[str, Any] = {
+        "roc_auc": round(roc, 4),
+        "pr_auc": round(pr, 4),
+        "operating_points": {},
+    }
+    for name, thr in thresholds.items():
+        preds = [1 if p >= thr else 0 for p in probs]
+        m = evaluate_predictions(examples, preds)
+        m["threshold"] = thr
+        out["operating_points"][name] = m
+    return out
+
+
+def run_tfidf_baseline(
+    fit_rows: list[dict[str, Any]],
+    val_rows: list[dict[str, Any]],
+    test_rows: list[dict[str, Any]],
+    *,
+    use_context: bool = True,
+) -> dict[str, Any]:
+    vec = TfidfVectorizer(analyzer="char_wb", ngram_range=(2, 5), min_df=2, max_features=30000)
+    X_fit = vec.fit_transform([format_input(r, use_context=use_context) for r in fit_rows])
+    y_fit = [int(r["label"]) for r in fit_rows]
+
+    clf = LogisticRegression(class_weight="balanced", max_iter=1000, C=1.5)
+    clf.fit(X_fit, y_fit)
+
+    val_probs = clf.predict_proba(vec.transform([format_input(r, use_context=use_context) for r in val_rows]))[:, 1].tolist()
+    test_probs = clf.predict_proba(vec.transform([format_input(r, use_context=use_context) for r in test_rows]))[:, 1].tolist()
+
+    thrs = pick_thresholds([int(r["label"]) for r in val_rows], val_probs)
+    return {
+        "val": score_probs(val_rows, val_probs, thrs),
+        "test": score_probs(test_rows, test_probs, thrs),
+        "thresholds": thrs,
+    }
+
+
+@torch.no_grad()
+def predict_probs(model: Any, loader: DataLoader, device: torch.device) -> list[float]:
+    model.eval()
+    probs: list[float] = []
+    for batch in loader:
+        inputs = {k: v.to(device) for k, v in batch.items() if k != "labels"}
+        logits = model(**inputs).logits
+        p1 = torch.softmax(logits, dim=-1)[:, 1]
+        probs.extend(p1.detach().cpu().tolist())
+    return probs
+
+
+def train_koelectra(
+    fit_rows: list[dict[str, Any]],
+    val_rows: list[dict[str, Any]],
+    test_rows: list[dict[str, Any]],
+    *,
+    model_name: str,
+    out_dir: Path,
+    epochs: int = 8,
+    batch_size: int = 16,
+    lr: float = 3e-5,
+    max_len: int = 160,
+    seed: int = 42,
+    use_context: bool = True,
+) -> dict[str, Any]:
+    set_seed(seed)
+    device = torch.device("mps" if torch.backends.mps.is_available() else ("cuda" if torch.cuda.is_available() else "cpu"))
+    t0 = time.time()
+
+    tokenizer = AutoTokenizer.from_pretrained(model_name)
+    model = AutoModelForSequenceClassification.from_pretrained(model_name, num_labels=2)
+    model.to(device)
+
+    fit_ds = TextClsDataset(fit_rows, tokenizer, max_len=max_len, use_context=use_context)
+    val_ds = TextClsDataset(val_rows, tokenizer, max_len=max_len, use_context=use_context)
+    test_ds = TextClsDataset(test_rows, tokenizer, max_len=max_len, use_context=use_context)
+
+    fit_loader = DataLoader(fit_ds, batch_size=batch_size, shuffle=True)
+    val_loader = DataLoader(val_ds, batch_size=32, shuffle=False)
+    test_loader = DataLoader(test_ds, batch_size=32, shuffle=False)
+
+    n_pos = sum(1 for r in fit_rows if r["label"] == 1)
+    n_neg = len(fit_rows) - n_pos
+    pos_weight = min(4.0, max(1.0, n_neg / max(1, n_pos)))
+    loss_fn = torch.nn.CrossEntropyLoss(weight=torch.tensor([1.0, pos_weight], device=device))
+
+    optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.01)
+    total_steps = max(1, len(fit_loader) * epochs)
+    scheduler = get_linear_schedule_with_warmup(
+        optimizer, num_warmup_steps=max(1, int(total_steps * 0.1)), num_training_steps=total_steps
+    )
+
+    best_val_pr = -1.0
+    best_state: dict[str, torch.Tensor] | None = None
+    history: list[dict[str, Any]] = []
+    y_val = [int(r["label"]) for r in val_rows]
+
+    for ep in range(1, epochs + 1):
+        model.train()
+        total_loss = 0.0
+        for batch in fit_loader:
+            optimizer.zero_grad()
+            labels = batch["labels"].to(device)
+            inputs = {k: v.to(device) for k, v in batch.items() if k != "labels"}
+            logits = model(**inputs).logits
+            loss = loss_fn(logits, labels)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            optimizer.step()
+            scheduler.step()
+            total_loss += float(loss.item())
+
+        val_probs = predict_probs(model, val_loader, device)
+        val_pr = float(average_precision_score(y_val, val_probs)) if len(set(y_val)) > 1 else 0.0
+        val_roc = float(roc_auc_score(y_val, val_probs)) if len(set(y_val)) > 1 else 0.0
+        avg_loss = total_loss / max(1, len(fit_loader))
+        history.append({"epoch": ep, "train_loss": round(avg_loss, 4), "val_pr_auc": round(val_pr, 4), "val_roc_auc": round(val_roc, 4)})
+        print(f"  [epoch {ep}/{epochs}] loss={avg_loss:.4f} val_pr_auc={val_pr:.4f} val_roc_auc={val_roc:.4f}", flush=True)
+
+        if val_pr > best_val_pr:
+            best_val_pr = val_pr
+            best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+
+    if best_state is not None:
+        model.load_state_dict(best_state)
+        model.to(device)
+
+    val_probs = predict_probs(model, val_loader, device)
+    test_probs = predict_probs(model, test_loader, device)
+    thrs = pick_thresholds(y_val, val_probs)
+
+    # Measure inference latency on test split
+    t_inf0 = time.time()
+    _ = predict_probs(model, test_loader, device)
+    inf_ms_per_item = ((time.time() - t_inf0) * 1000.0) / max(1, len(test_rows))
+
+    # Save best checkpoint
+    ckpt_dir = out_dir / "best_model"
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
+    model.save_pretrained(ckpt_dir)
+    tokenizer.save_pretrained(ckpt_dir)
+
+    # Save per-item test predictions for error analysis
+    with (out_dir / "test_predictions.jsonl").open("w", encoding="utf-8") as fh:
+        for ex, p in zip(test_rows, test_probs):
+            fh.write(json.dumps({**ex, "prob_defect": round(p, 4)}, ensure_ascii=False) + "\n")
+
+    return {
+        "model_name": model_name,
+        "device": str(device),
+        "pos_weight": round(pos_weight, 3),
+        "train_seconds": round(time.time() - t0, 1),
+        "infer_ms_per_item": round(inf_ms_per_item, 2),
+        "history": history,
+        "thresholds": thrs,
+        "val": score_probs(val_rows, val_probs, thrs),
+        "test": score_probs(test_rows, test_probs, thrs),
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Train Apache-2.0 Korean encoder gate and compare with rules-only & TF-IDF.")
+    ap.add_argument("--data", type=Path, required=True, help="Baseline directory containing train.jsonl & test.jsonl")
+    ap.add_argument("--out", type=Path, required=True, help="Output directory for model & comparison report")
+    ap.add_argument("--model", default=DEFAULT_MODEL)
+    ap.add_argument("--epochs", type=int, default=8)
+    ap.add_argument("--batch", type=int, default=16)
+    ap.add_argument("--lr", type=float, default=3e-5)
+    ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--no-context", action="store_true")
+    args = ap.parse_args(argv)
+
+    train_rows = [json.loads(ln) for ln in (args.data / "train.jsonl").read_text(encoding="utf-8").splitlines() if ln.strip()]
+    test_rows = [json.loads(ln) for ln in (args.data / "test.jsonl").read_text(encoding="utf-8").splitlines() if ln.strip()]
+
+    fit_rows, val_rows, val_repos = split_train_val_by_repo(train_rows)
+    print(f"[split] fit={len(fit_rows)} (pos={sum(r['label'] for r in fit_rows)}), val={len(val_rows)} (pos={sum(r['label'] for r in val_rows)}, repos={val_repos}), test={len(test_rows)} (pos={sum(r['label'] for r in test_rows)})", flush=True)
+
+    args.out.mkdir(parents=True, exist_ok=True)
+    use_ctx = not args.no_context
+
+    rules_test = evaluate_rules_only(test_rows)
+    tfidf_res = run_tfidf_baseline(fit_rows, val_rows, test_rows, use_context=use_ctx)
+    enc_res = train_koelectra(
+        fit_rows,
+        val_rows,
+        test_rows,
+        model_name=args.model,
+        out_dir=args.out,
+        epochs=args.epochs,
+        batch_size=args.batch,
+        lr=args.lr,
+        seed=args.seed,
+        use_context=use_ctx,
+    )
+
+    report = {
+        "data_dir": str(args.data),
+        "use_context": use_ctx,
+        "splits": {
+            "fit": {"n": len(fit_rows), "pos": sum(r["label"] for r in fit_rows)},
+            "val": {"n": len(val_rows), "pos": sum(r["label"] for r in val_rows), "repos": val_repos},
+            "test": {"n": len(test_rows), "pos": sum(r["label"] for r in test_rows), "repos": sorted({r["repo"] for r in test_rows})},
+        },
+        "rules_only_test": rules_test,
+        "tfidf_logreg": tfidf_res,
+        "encoder_koelectra": enc_res,
+    }
+    (args.out / "comparison_report.json").write_text(
+        json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    print("\n=== TEST COMPARISON SUMMARY ===")
+    print(json.dumps({
+        "rules_only": {k: rules_test[k] for k in ("recall", "recall_ci95", "fpr_overcorrection", "fpr_ci95", "precision", "f1")},
+        "tfidf_best_f1": {k: tfidf_res["test"]["operating_points"]["best_f1"][k] for k in ("threshold", "recall", "recall_ci95", "fpr_overcorrection", "fpr_ci95", "precision", "f1")} | {"pr_auc": tfidf_res["test"]["pr_auc"], "roc_auc": tfidf_res["test"]["roc_auc"]},
+        "koelectra_best_f1": {k: enc_res["test"]["operating_points"]["best_f1"][k] for k in ("threshold", "recall", "recall_ci95", "fpr_overcorrection", "fpr_ci95", "precision", "f1")} | {"pr_auc": enc_res["test"]["pr_auc"], "roc_auc": enc_res["test"]["roc_auc"]},
+        "koelectra_low_fpr": {k: enc_res["test"]["operating_points"]["low_fpr_10pct"][k] for k in ("threshold", "recall", "recall_ci95", "fpr_overcorrection", "fpr_ci95", "precision", "f1")},
+    }, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

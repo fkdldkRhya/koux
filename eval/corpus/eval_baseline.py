@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Evaluate `rules-only` (`koux.naturalness.detect_awkward`) baseline and build
-a repo-stratified train/test split from triaged Pre-AI corpus outputs.
+a multi-repo stratified train/test split from triaged Pre-AI corpus outputs.
 
 Per Fable/Astra review discipline:
 - Never leak repositories across train and test splits (repo-level grouping).
+- Optionally include triaged `house_style` pairs as hard negatives (`label=0`)
+  so models learn NOT to overcorrect stylistic/brand-preference text, while
+  reporting FPR separately for `survived_keep` and `house_style`.
 - Always report Wilson 95% confidence intervals alongside point metrics.
 - Compare `rules-only` first before adopting a learned encoder gate.
 """
@@ -34,10 +37,11 @@ def wilson_ci(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
 def build_labeled_examples(
     defects: list[dict[str, Any]],
     survived_keep: list[dict[str, Any]],
+    house_style: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Build deduplicated binary examples (`label=1` defect, `label=0` survived_keep).
+    """Build deduplicated binary examples (`label=1` defect, `label=0` keep/hard-neg).
 
-    Any string that appears as a defect `before` is excluded from `keep` negatives
+    Any string that appears as a defect `before` is excluded from negatives
     to prevent label collision.
     """
     seen_pos: set[tuple[str, str]] = set()
@@ -64,6 +68,7 @@ def build_labeled_examples(
         })
 
     seen_neg: set[tuple[str, str]] = set()
+
     for r in survived_keep:
         txt = r["text"].strip()
         key = (r["repo"], txt)
@@ -82,69 +87,136 @@ def build_labeled_examples(
             "source": "survived_keep",
         })
 
+    # Hard negatives: `house_style` edits where BOTH before and after are natural Korean.
+    # Adding `before` (which humans changed purely for style/brand preference) teaches
+    # the detector NOT to overcorrect valid phrasing.
+    if house_style:
+        for r in house_style:
+            for field in ("before", "after"):
+                txt = (r.get(field) or "").strip()
+                key = (r["repo"], txt)
+                if not txt or txt in pos_texts or key in seen_neg:
+                    continue
+                seen_neg.add(key)
+                examples.append({
+                    "text": txt,
+                    "label": 0,
+                    "repo": r["repo"],
+                    "component_type": r.get("component_type", "general"),
+                    "domain": r.get("domain", "ui"),
+                    "defect_kind": "none",
+                    "after": None,
+                    "en": r.get("en_after"),
+                    "source": f"house_style_{field}",
+                })
+
     return examples
 
 
 def repo_stratified_split(
     examples: list[dict[str, Any]],
     *,
-    test_ratio: float = 0.25,
+    test_ratio: float = 0.28,
+    min_test_repos: int = 3,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
     """Assign entire repositories to train or test (zero repo leakage).
 
-    Greedily picks repos whose combined size best approaches `test_ratio` while
-    ensuring both train and test contain positives and negatives when possible.
+    Tries to place at least `min_test_repos` repositories (when enough repos with
+    positives exist) into `test` so test metrics are not dominated by a single repo,
+    while keeping `test` positive fraction close to `test_ratio`.
     """
     by_repo: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    pos_by_repo: Counter[str] = Counter()
     for ex in examples:
         by_repo[ex["repo"]].append(ex)
+        if ex["label"] == 1:
+            pos_by_repo[ex["repo"]] += 1
 
     if len(by_repo) <= 1:
         return list(examples), [], []
 
     total = len(examples)
+    total_pos = sum(pos_by_repo.values())
     target_test = max(1, round(total * test_ratio))
-    # Sort repos by size descending for greedy subset balance, breaking ties deterministically
-    repos_sorted = sorted(by_repo.keys(), key=lambda r: (-len(by_repo[r]), r))
+    target_pos = max(1, round(total_pos * test_ratio)) if total_pos else 0
+
+    # Keep the largest positive repo in train, then interleave remaining positive
+    # repos (every 2nd/3rd repo to test) so BOTH train and test have strong multi-repo
+    # diversity while test positive share stays close to test_ratio.
+    repos_by_pos = sorted(by_repo.keys(), key=lambda r: (-pos_by_repo[r], -len(by_repo[r]), r))
+    anchor_train = repos_by_pos[0]
+
+    candidates = [r for r in repos_by_pos if r != anchor_train]
+    pos_cands = [r for r in candidates if pos_by_repo[r] > 0]
+    neg_only_cands = [r for r in candidates if pos_by_repo[r] == 0]
 
     test_repos: set[str] = set()
     test_n = 0
-    for repo in repos_sorted:
+    test_pos = 0
+
+    # Pick every other positive repo starting at index 0 (2nd largest overall -> test,
+    # 3rd -> train, 4th -> test, ...) while respecting upper cap & min_test_repos.
+    for idx, repo in enumerate(pos_cands):
         sz = len(by_repo[repo])
-        # Never put the single largest repo into test if it consumes >60% of the dataset
-        if sz > total * 0.6 and len(by_repo) >= 2:
+        p = pos_by_repo[repo]
+        if idx % 2 == 1 and len(pos_cands) >= min_test_repos * 2:
             continue
-        if test_n + sz <= target_test * 1.35 or (test_n == 0 and sz <= total * 0.5):
+        if test_pos >= target_pos and len(test_repos) >= min_test_repos:
+            break
+        if test_n + sz <= total * 0.48 and (test_pos + p <= total_pos * 0.45 or not test_repos):
             test_repos.add(repo)
             test_n += sz
-            if test_n >= target_test:
+            test_pos += p
+
+    # If we still haven't met min_test_repos, fill from skipped smaller positive repos
+    if len(test_repos) < min_test_repos:
+        for repo in reversed(pos_cands):
+            if repo in test_repos:
+                continue
+            sz = len(by_repo[repo])
+            p = pos_by_repo[repo]
+            if test_n + sz <= total * 0.48 and test_pos + p <= total_pos * 0.48:
+                test_repos.add(repo)
+                test_n += sz
+                test_pos += p
+            if len(test_repos) >= min_test_repos:
                 break
 
+    # Top up negative-only repos only if test is below target total size
+    for idx, repo in enumerate(neg_only_cands):
+        if test_n >= target_test:
+            break
+        if idx % 2 == 1:
+            continue
+        sz = len(by_repo[repo])
+        if test_n + sz <= total * 0.42:
+            test_repos.add(repo)
+            test_n += sz
+
     if not test_repos:
-        # Fallback: pick smallest repo
-        test_repos.add(repos_sorted[-1])
+        test_repos.add(candidates[-1])
 
     train = [ex for ex in examples if ex["repo"] not in test_repos]
     test = [ex for ex in examples if ex["repo"] in test_repos]
     return train, test, sorted(test_repos)
 
 
-def evaluate_rules_only(examples: list[dict[str, Any]]) -> dict[str, Any]:
+def evaluate_predictions(
+    examples: list[dict[str, Any]],
+    preds: list[int],
+    *,
+    extra_hit_tags: list[list[str]] | None = None,
+) -> dict[str, Any]:
     tp = fp = tn = fn = 0
     by_kind_total: Counter[str] = Counter()
     by_kind_hit: Counter[str] = Counter()
+    neg_src_total: Counter[str] = Counter()
+    neg_src_fp: Counter[str] = Counter()
     fp_samples: list[dict[str, Any]] = []
     fn_samples: list[dict[str, Any]] = []
 
-    for ex in examples:
-        try:
-            comp = ComponentType(ex.get("component_type", "general"))
-        except ValueError:
-            comp = ComponentType.GENERAL
-        hits = detect_awkward(ex["text"], comp)
-        pred = 1 if hits else 0
+    for i, (ex, pred) in enumerate(zip(examples, preds)):
         y = ex["label"]
-
         if y == 1:
             kind = ex.get("defect_kind", "none")
             by_kind_total[kind] += 1
@@ -161,14 +233,16 @@ def evaluate_rules_only(examples: list[dict[str, Any]]) -> dict[str, Any]:
                         "after": ex.get("after"),
                     })
         else:
+            src = ex.get("source", "keep")
+            neg_src_total[src] += 1
             if pred == 1:
                 fp += 1
+                neg_src_fp[src] += 1
                 if len(fp_samples) < 15:
-                    fp_samples.append({
-                        "repo": ex["repo"],
-                        "text": ex["text"],
-                        "hits": [f"{h.kind}:{h.token}" for h in hits],
-                    })
+                    sample = {"repo": ex["repo"], "source": src, "text": ex["text"]}
+                    if extra_hit_tags:
+                        sample["hits"] = extra_hit_tags[i]
+                    fp_samples.append(sample)
             else:
                 tn += 1
 
@@ -201,9 +275,32 @@ def evaluate_rules_only(examples: list[dict[str, Any]]) -> dict[str, Any]:
             }
             for k in sorted(by_kind_total)
         },
+        "fpr_by_neg_source": {
+            src: {
+                "fp": neg_src_fp[src],
+                "total": neg_src_total[src],
+                "fpr": round(neg_src_fp[src] / neg_src_total[src], 4),
+                "fpr_ci95": [round(x, 4) for x in wilson_ci(neg_src_fp[src], neg_src_total[src])],
+            }
+            for src in sorted(neg_src_total)
+        },
         "fp_samples": fp_samples,
         "fn_samples": fn_samples,
     }
+
+
+def evaluate_rules_only(examples: list[dict[str, Any]]) -> dict[str, Any]:
+    preds: list[int] = []
+    tags: list[list[str]] = []
+    for ex in examples:
+        try:
+            comp = ComponentType(ex.get("component_type", "general"))
+        except ValueError:
+            comp = ComponentType.GENERAL
+        hits = detect_awkward(ex["text"], comp)
+        preds.append(1 if hits else 0)
+        tags.append([f"{h.kind}:{h.token}" for h in hits])
+    return evaluate_predictions(examples, preds, extra_hit_tags=tags)
 
 
 def _write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
@@ -214,19 +311,32 @@ def _write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Build repo-stratified split and run rules-only baseline.")
-    ap.add_argument("--corpus", type=Path, required=True, help="Corpus directory (contains survived_keep.jsonl and triage/gold_defects.jsonl)")
+    ap = argparse.ArgumentParser(description="Build multi-repo stratified split and run rules-only baseline.")
+    ap.add_argument("--corpus", type=Path, required=True, help="Corpus directory (contains survived_keep.jsonl and triage/)")
     ap.add_argument("--out", type=Path, default=None, help="Output directory (defaults to <corpus>/baseline)")
-    ap.add_argument("--test-ratio", type=float, default=0.25)
+    ap.add_argument("--test-ratio", type=float, default=0.28)
+    ap.add_argument("--min-test-repos", type=int, default=3)
+    ap.add_argument("--no-house-style-negatives", action="store_true", help="Exclude house_style hard negatives")
     args = ap.parse_args(argv)
 
     defects_path = args.corpus / "triage" / "gold_defects.jsonl"
+    triaged_path = args.corpus / "triage" / "triaged_all.jsonl"
     keep_path = args.corpus / "survived_keep.jsonl"
+
     defects = [json.loads(ln) for ln in defects_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
     keep = [json.loads(ln) for ln in keep_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    house_style: list[dict[str, Any]] = []
+    if not args.no_house_style_negatives and triaged_path.exists():
+        house_style = [
+            r
+            for r in (json.loads(ln) for ln in triaged_path.read_text(encoding="utf-8").splitlines() if ln.strip())
+            if r.get("change_type") == "house_style"
+        ]
 
-    examples = build_labeled_examples(defects, keep)
-    train, test, test_repos = repo_stratified_split(examples, test_ratio=args.test_ratio)
+    examples = build_labeled_examples(defects, keep, house_style=house_style)
+    train, test, test_repos = repo_stratified_split(
+        examples, test_ratio=args.test_ratio, min_test_repos=args.min_test_repos
+    )
 
     out_dir = args.out or (args.corpus / "baseline")
     _write_jsonl(out_dir / "train.jsonl", train)
@@ -234,6 +344,7 @@ def main(argv: list[str] | None = None) -> int:
 
     report = {
         "corpus": str(args.corpus),
+        "include_house_style_negatives": not args.no_house_style_negatives,
         "test_repos": test_repos,
         "train_repos": sorted({ex["repo"] for ex in train}),
         "all": evaluate_rules_only(examples),

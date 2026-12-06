@@ -68,11 +68,19 @@ def test_repo_stratified_split_prevents_leakage_and_collisions():
         {"repo": "b/two", "text": "항목을 삭제했습니다"},
         {"repo": "c/three", "text": "값 형식"},
     ]
-    examples = eb.build_labeled_examples(defects, keep)
+    house_style = [
+        {"repo": "a/one", "before": "사용자 키", "after": "유저 키"},
+        {"repo": "d/four", "before": "장치 설정", "after": "디바이스 설정"},
+    ]
+    examples = eb.build_labeled_examples(defects, keep, house_style=house_style)
     assert not any(ex["label"] == 0 and ex["text"] == "보일 단위" for ex in examples)
-    train, test, test_repos = eb.repo_stratified_split(examples, test_ratio=0.25)
+    assert any(ex["source"] == "house_style_before" and ex["text"] == "사용자 키" for ex in examples)
+    train, test, test_repos = eb.repo_stratified_split(examples, test_ratio=0.25, min_test_repos=2)
     assert set(ex["repo"] for ex in train).isdisjoint(set(ex["repo"] for ex in test))
     assert test_repos and len(train) + len(test) == len(examples)
+
+    m = eb.evaluate_rules_only(examples)
+    assert "fpr_by_neg_source" in m and "house_style_before" in m["fpr_by_neg_source"]
 
     lo, hi = eb.wilson_ci(15, 21)
     assert 0.45 < lo < 0.714 < hi < 0.90
