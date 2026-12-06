@@ -32,8 +32,8 @@ class Settings(BaseSettings):
     batch_size: int = 5  # 출력 디코딩이 지연을 좌우: 작게 나눠 배치마다 결과를 저장
     max_repair: int = 2
     verify: bool = True  # 바뀐 문구만 한 번 더 확인해 취향 수정(과교정)을 되돌린다
-    verify_min_similarity: float = 0.8  # 원문과 이만큼 이상 비슷한(작은) 수정만 되돌린다. dev 셋 3종으로 정함. 1 초과면 기록만
-    profile_fp: float = 0.12  # 판정 모델이 멀쩡한 문구를 고치는 비율(final2·final3 배치 5, 검증 포함). 품질 점수 보정에 쓴다
+    verify_min_similarity: float = 0.8  # 원문과 이만큼 이상 비슷한(작은) 수정만 되돌린다. 1 초과면 기록만
+    profile_fp: float = 0.12  # 판정 모델의 기본 과교정률 추정치. 프로필 품질 점수 보정에 쓴다
     profile_sample: int = 40  # 프로필 품질 판정에 쓸 표본 수
     max_concurrency: int = 2
     glossary_path: Path | None = None

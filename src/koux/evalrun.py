@@ -10,7 +10,7 @@ from pathlib import Path
 from koux.engine import Engine
 from koux.types import ComponentType, CopyItem, ItemOutcome, Tone
 
-# 합격선: docs/superpowers/specs/2026-12-04-batch-reliability-goals.md (G2~G6)
+# 평가 합격선 (docs/ARCHITECTURE.md 기준)
 THRESHOLDS = {
     "placeholder_failures": 0, "parse_failure_rate": 0.02, "overcorrection_rate": 0.10, "recall": 0.85,
     "unreviewed": 0, "call_p95": 30.0, "seconds_per_item": 4.0,

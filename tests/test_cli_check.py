@@ -74,15 +74,16 @@ def test_eval_counts_placeholder_failures(tmp_path, settings, glossary):
     assert rep.placeholder_failures == 1
 
 
-def test_seed_evalset_is_valid():
+def test_naturalness_evalset_is_valid():
     from pathlib import Path
 
-    rows = [json.loads(l) for l in Path("eval/evalset.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
-    assert 30 <= len(rows) <= 60
-    assert sum(1 for r in rows if r.get("expected") == r["text"]) >= 10
+    rows = [json.loads(l) for l in Path("eval/naturalness.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
+    assert len(rows) >= 40
+    assert sum(1 for r in rows if r.get("label") == "keep") >= 20
+    assert sum(1 for r in rows if r.get("label") == "change") >= 20
 
 
-@pytest.mark.parametrize("cmd", [["check", "저장", "--json"], ["eval", "eval/evalset.jsonl"]])
+@pytest.mark.parametrize("cmd", [["check", "저장", "--json"], ["eval", "eval/naturalness.jsonl"]])
 def test_model_flag_overrides_settings(cmd, runner, monkeypatch, settings, glossary):
     seen = {}
 
