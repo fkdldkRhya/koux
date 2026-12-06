@@ -1,28 +1,105 @@
-# Verified MIT / Apache-2.0 pilot manifest (checked via GitHub API on 2026-12-06)
-# Excluded from pilot per Fable/Astra audit:
-#   - grafana/grafana (AGPL-3.0, 0 pre-2023-06-30 ko-KR commits)
-#   - mattermost/mattermost (NOASSERTION, bulk maintainer drops)
-#   - microsoft/vscode-loc (NOASSERTION, azure-pipelines[bot] drops)
-#   - velopert/velog-client (NOASSERTION)
-#   - outline/outline (NOASSERTION)
+# Verified MIT / Apache-2.0 Pre-2023 corpus manifest (checked via GitHub API on 2026-12-06)
+# Every repo is additionally verified at commit time via root LICENSE file in mine_pre_ai.py.
 
 repos:
-  - repo: kakao/kafka-connect-web
-    track: track_a_kr_native
-    expected_spdx: Apache-2.0
-    notes: "Korean B2B admin web UI (Vue/JS)"
-
-  - repo: nhn/tui.editor
-    track: track_a_kr_native
-    expected_spdx: MIT
-    notes: "Korean-authored editor UI & ko-kr i18n (archived Pre-AI)"
-
+  # --- Track B: Global OSS with human Korean UI localization PRs (pre-2023-06-30) ---
   - repo: louislam/uptime-kuma
     track: track_b_i18n
     expected_spdx: MIT
-    notes: "Web monitoring UI with human ko-KR.json localization PRs (2021-2023)"
+    notes: "Web monitoring UI (ko-KR.js / ko-KR.json)"
 
   - repo: usememos/memos
     track: track_b_i18n
     expected_spdx: MIT
-    notes: "React/TS note web app with human ko.json localization PRs (2022-2023)"
+    notes: "React/TS note web app (ko.json)"
+
+  - repo: giscus/giscus
+    track: track_b_i18n
+    expected_spdx: MIT
+    notes: "Comments widget UI (locales/ko/*.json)"
+
+  - repo: filebrowser/filebrowser
+    track: track_b_i18n
+    expected_spdx: Apache-2.0
+    notes: "Web file manager UI (ko.json)"
+
+  - repo: umami-software/umami
+    track: track_b_i18n
+    expected_spdx: MIT
+    notes: "Web analytics dashboard UI (ko-KR.json)"
+
+  - repo: casdoor/casdoor
+    track: track_b_i18n
+    expected_spdx: Apache-2.0
+    notes: "Identity/auth web UI (web/src/locales/ko/data.json)"
+
+  - repo: element-plus/element-plus
+    track: track_b_i18n
+    expected_spdx: MIT
+    notes: "Vue 3 UI component library (packages/locale/lang/ko.ts)"
+
+  - repo: quasarframework/quasar
+    track: track_b_i18n
+    expected_spdx: MIT
+    notes: "Vue UI framework (ui/lang/ko-KR.js)"
+
+  - repo: vuetifyjs/vuetify
+    track: track_b_i18n
+    expected_spdx: MIT
+    notes: "Vue Material UI library (packages/vuetify/src/locale/ko.ts)"
+
+  - repo: excalidraw/excalidraw
+    track: track_b_i18n
+    expected_spdx: MIT
+    notes: "Whiteboard web app (ko-KR.json)"
+
+  - repo: hoppscotch/hoppscotch
+    track: track_b_i18n
+    expected_spdx: MIT
+    notes: "API development web UI (ko.json)"
+
+  - repo: tusen-ai/naive-ui
+    track: track_b_i18n
+    expected_spdx: MIT
+    notes: "Vue UI component library (koKR.ts)"
+
+  - repo: ant-design/ant-design
+    track: track_b_i18n
+    expected_spdx: MIT
+    notes: "React UI component library (ko_KR.ts)"
+
+  - repo: go-gitea/gitea
+    track: track_b_i18n
+    expected_spdx: MIT
+    notes: "Git service web UI (locale_ko-KR.ini)"
+
+  - repo: gogs/gogs
+    track: track_b_i18n
+    expected_spdx: MIT
+    notes: "Git service web UI (locale_ko-KR.ini, pre-2023)"
+
+  - repo: wallabag/wallabag
+    track: track_b_i18n
+    expected_spdx: MIT
+    notes: "Read-it-later web app (translations/*.ko.yml, COPYING.md)"
+
+  - repo: fullcalendar/fullcalendar
+    track: track_b_i18n
+    expected_spdx: MIT
+    notes: "Calendar UI library (ko.ts)"
+
+  # --- Track A: Korean-native web apps & UI ---
+  - repo: daangn/websites
+    track: track_a_kr_native
+    expected_spdx: Apache-2.0
+    notes: "Daangn Korean consumer web apps"
+
+  - repo: nhn/tui.calendar
+    track: track_a_kr_native
+    expected_spdx: MIT
+    notes: "NHN TOAST UI calendar (archived Pre-AI)"
+
+  - repo: nhn/tui.editor
+    track: track_a_kr_native
+    expected_spdx: MIT
+    notes: "NHN TOAST UI markdown editor (apps/editor/src/i18n/ko-kr.ts)"

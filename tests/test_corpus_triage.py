@@ -1,0 +1,79 @@
+"""Tests for eval/corpus/triage_pairs.py deterministic triage rules."""
+from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
+
+_PATH = Path(__file__).resolve().parents[1] / "eval" / "corpus" / "triage_pairs.py"
+_SPEC = importlib.util.spec_from_file_location("triage_pairs", _PATH)
+assert _SPEC and _SPEC.loader
+triage = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(triage)
+
+
+def test_deterministic_triage_catches_regressions_particles_and_house_style():
+    # Dynamic particle fix -> defect
+    assert triage.deterministic_triage({
+        "before": "{{provider}}로 로그인",
+        "after": "{{provider}}(으)로 로그인",
+        "component_type": "button",
+    })[:2] == ("defect", "particle")
+
+    # Spacing regression -> regression
+    assert triage.deterministic_triage({
+        "before": "삭제하시겠습니까?",
+        "after": "삭제 하시겠습니까?",
+        "component_type": "modal_body",
+    })[:2] == ("regression", "none")
+
+    # Double space cleanup -> defect
+    assert triage.deterministic_triage({
+        "before": "Github Project  페이지로 설정해요.",
+        "after": "Github Project 페이지로 설정해요.",
+        "component_type": "general",
+    })[:2] == ("defect", "typo_spacing")
+
+    # Deterministic naturalness.py defect resolved -> defect
+    assert triage.deterministic_triage({
+        "before": "사용자에게 확인 요청 — 승인을 기다립니다",
+        "after": "사용자에게 확인 요청 후 승인 대기 중입니다",
+        "component_type": "general",
+    })[:2] == ("defect", "ai_punctuation")
+
+    # Pure loanword swap -> house_style
+    assert triage.deterministic_triage({
+        "before": "사용자 키",
+        "after": "유저 키",
+        "component_type": "label",
+    })[:2] == ("house_style", "none")
+
+
+def test_repo_stratified_split_prevents_leakage_and_collisions():
+    base_path = Path(__file__).resolve().parents[1] / "eval" / "corpus" / "eval_baseline.py"
+    spec = importlib.util.spec_from_file_location("eval_baseline", base_path)
+    assert spec and spec.loader
+    eb = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(eb)
+
+    defects = [
+        {"repo": "a/one", "before": "당신의 설정을 저장합니다", "after": "설정을 저장합니다", "defect_kind": "translationese"},
+        {"repo": "a/one", "before": "보일 단위", "after": "표시 단위", "defect_kind": "translationese"},
+        {"repo": "b/two", "before": "항목이 삭제됨", "after": "항목을 삭제했습니다", "defect_kind": "passive_noun"},
+        {"repo": "c/three", "before": "값 꼴", "after": "값 형식", "defect_kind": "translationese"},
+    ]
+    keep = [
+        # Collides with defect `before` — must be excluded from negatives
+        {"repo": "a/one", "text": "보일 단위"},
+        {"repo": "a/one", "text": "설정을 저장합니다"},
+        {"repo": "b/two", "text": "항목을 삭제했습니다"},
+        {"repo": "c/three", "text": "값 형식"},
+    ]
+    examples = eb.build_labeled_examples(defects, keep)
+    assert not any(ex["label"] == 0 and ex["text"] == "보일 단위" for ex in examples)
+    train, test, test_repos = eb.repo_stratified_split(examples, test_ratio=0.25)
+    assert set(ex["repo"] for ex in train).isdisjoint(set(ex["repo"] for ex in test))
+    assert test_repos and len(train) + len(test) == len(examples)
+
+    lo, hi = eb.wilson_ci(15, 21)
+    assert 0.45 < lo < 0.714 < hi < 0.90
+

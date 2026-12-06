@@ -28,13 +28,16 @@ import yaml
 
 HANGUL_RE = re.compile(r"[가-힣]")
 LOCALE_FILE_RE = re.compile(
-    r"(?:^|/)(?:locales?|i18n|lang|langs|translations?|messages)/.*(?:ko(?:[-_]?kr)?)\.(?:json|ya?ml|ts|js)$"
-    r"|(?:^|/)ko(?:[-_]?kr)?\.(?:json|ya?ml|ts|js)$",
+    r"(?:^|/)(?:locales?|i18n|lang|langs|languages|translations?|messages)/ko(?:[-_]?kr)?/[^/]+\.(?:json|ya?ml|ts|js|ini)$"
+    r"|(?:^|/)(?:locales?|i18n|lang|langs|languages|translations?|messages)/.*(?:^|[/._-])ko(?:[-_]?kr)?\.(?:json|ya?ml|ts|js|ini)$"
+    r"|(?:^|/)(?:locale[_-])?ko(?:[-_]?kr)?\.(?:json|ya?ml|ts|js|ini)$"
+    r"|(?:^|/)[^/]+\.ko(?:[-_]?kr)?\.ya?ml$",
     re.IGNORECASE,
 )
 ANY_LOCALE_RE = re.compile(
-    r"(?:^|/)(?:locales?|i18n|lang|langs|translations?|messages)/([a-z]{2}(?:[-_][A-Za-z0-9]{2,4})?)(?:/|\.)"
-    r"|(?:^|/)([a-z]{2}(?:[-_][A-Z]{2})?)\.(?:json|ya?ml)$",
+    r"(?:^|/)(?:locales?|i18n|lang|langs|languages|translations?|messages)/([a-z]{2}(?:[-_][A-Za-z0-9]{2,4})?)(?:/|\.)"
+    r"|(?:^|/)(?:locale[_-])?([a-z]{2}(?:[-_][A-Z]{2})?)\.(?:json|ya?ml|ini)$"
+    r"|(?:^|/)[^/]+\.([a-z]{2}(?:[-_][A-Z]{2})?)\.ya?ml$",
 )
 UI_SOURCE_EXTS = {".tsx", ".jsx", ".vue", ".svelte", ".ts", ".js"}
 SKIP_PATH_PARTS = {
@@ -124,7 +127,19 @@ def detect_spdx(license_text: str | None) -> str:
 def inspect_spdx_at_commit(repo_dir: Path, sha: str, cache: dict[str, tuple[str, str]]) -> tuple[str, str]:
     if sha in cache:
         return cache[sha]
-    for fname in ("LICENSE", "LICENSE.md", "LICENSE.txt", "LICENSE-MIT", "COPYING"):
+    ls = subprocess.run(
+        ["git", "-C", str(repo_dir), "ls-tree", "--name-only", sha],
+        capture_output=True,
+        text=True,
+        errors="replace",
+    )
+    candidates: list[str] = []
+    if ls.returncode == 0:
+        entries = ls.stdout.splitlines()
+        lic_entries = [e for e in entries if e.lower().startswith("license")]
+        copy_entries = [e for e in entries if e.lower().startswith("copying")]
+        candidates = sorted(lic_entries) + sorted(copy_entries)
+    for fname in candidates:
         res = subprocess.run(
             ["git", "-C", str(repo_dir), "show", f"{sha}:{fname}"],
             capture_output=True,
@@ -133,7 +148,8 @@ def inspect_spdx_at_commit(repo_dir: Path, sha: str, cache: dict[str, tuple[str,
         )
         if res.returncode == 0 and res.stdout.strip():
             spdx = detect_spdx(res.stdout)
-            evidence = f"{fname}: {res.stdout.splitlines()[0].strip()[:80]}"
+            first_line = next((ln.strip() for ln in res.stdout.splitlines() if ln.strip()), "")[:80]
+            evidence = f"{fname}: {first_line}"
             cache[sha] = (spdx, evidence)
             return spdx, evidence
     cache[sha] = ("NONE", "no root LICENSE file")
@@ -185,7 +201,7 @@ def classify_commit(
     if locales_touched >= 3:
         signals.append(f"multi_locale_sync:{locales_touched}")
         is_bot = True
-    if keys_changed > 50:
+    if keys_changed > 200 or (locales_touched >= 2 and keys_changed > 50):
         signals.append(f"bulk_key_drop:{keys_changed}")
         is_bot = True
     if ai_config_since and (author_date >= ai_config_since or commit_date >= ai_config_since):
@@ -222,7 +238,7 @@ def count_locales_touched(files: list[str]) -> int:
     locs: set[str] = set()
     for f in files:
         if m := ANY_LOCALE_RE.search(f):
-            code = (m.group(1) or m.group(2) or "").lower().replace("_", "-")
+            code = (m.group(1) or m.group(2) or m.group(3) or "").lower().replace("_", "-")
             if code:
                 locs.add(code.split("-")[0])
     return len(locs)
@@ -232,13 +248,19 @@ def find_english_sibling_path(ko_path: str, candidate_paths: list[str]) -> str |
     p = Path(ko_path)
     parent = p.parent
     ext = p.suffix.lower()
-    # Pattern 1: same directory (e.g. lang/ko-KR.json -> lang/en.json or en-US.json)
+    # Pattern 1: same directory (e.g. lang/ko-KR.json -> lang/en.json, locale_ko-KR.ini -> locale_en-US.ini, validators.ko.yml -> validators.en.yml)
+    ko_stem = p.stem
+    ko_prefix_match = re.match(r"^(.+)\.ko(?:[-_]?kr)?$", ko_stem, re.IGNORECASE)
     for cand in candidate_paths:
         cp = Path(cand)
         if cp.parent == parent and cp.suffix.lower() == ext:
             stem = cp.stem.lower().replace("_", "-")
-            if stem in {"en", "en-us", "en-gb"}:
+            if stem in {"en", "en-us", "en-gb", "enus", "locale-en", "locale-en-us", "messages.en", "messages.en-us"}:
                 return cand
+            if ko_prefix_match:
+                prefix = ko_prefix_match.group(1).lower()
+                if stem in {f"{prefix}.en", f"{prefix}.en-us", f"{prefix}.en-gb"}:
+                    return cand
     # Pattern 2: sibling directory (e.g. locales/ko/common.json -> locales/en/common.json)
     parts = list(p.parts)
     for idx, part in enumerate(parts[:-1]):
@@ -276,6 +298,24 @@ def parse_locale_blob(path: str, text: str) -> dict[str, str]:
             return _flatten_dict(data)
         except Exception:
             return {}
+    if ext == ".ini":
+        out: dict[str, str] = {}
+        section = ""
+        for raw in text.splitlines():
+            ln = raw.strip()
+            if not ln or ln.startswith(("#", ";")):
+                continue
+            if ln.startswith("[") and ln.endswith("]"):
+                section = ln[1:-1].strip()
+                continue
+            if "=" in ln:
+                k, v = ln.split("=", 1)
+                k = k.strip()
+                v = v.strip().strip('"')
+                if k:
+                    full_k = f"{section}.{k}" if section else k
+                    out[full_k] = v
+        return out
     if ext in {".ts", ".js"}:
         out: dict[str, str] = {}
         for ln in text.splitlines():
@@ -510,7 +550,7 @@ def mine_repo(
 
         changed_files = [f.strip() for f in files_blob.splitlines() if f.strip()]
         ko_locale_files = [f for f in changed_files if is_korean_locale_file(f)]
-        ui_files = [f for f in changed_files if is_ui_source_file(f)]
+        ui_files = [] if track == "track_b_i18n" else [f for f in changed_files if is_ui_source_file(f)]
         if not ko_locale_files and not ui_files:
             continue
 
