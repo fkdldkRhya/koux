@@ -33,12 +33,12 @@ def _word_swaps(before: str, after: str) -> set[tuple[str, str]]:
             if op == "replace" and i2 - i1 == 1 and j2 - j1 == 1 and a[i1] and b[j1]}
 
 
-def edit_pairs(root: Path, cfg: ProjectConfig) -> list[tuple[str, str]]:
-    """기록의 (고치기 전, 고친 후) 문구 쌍. git이 없거나 실패하면 빈 목록."""
+def edit_pairs(root: Path, cfg: ProjectConfig, rev: str = "HEAD") -> list[tuple[str, str]]:
+    """rev까지의 기록에서 (고치기 전, 고친 후) 문구 쌍. git이 없거나 실패하면 빈 목록."""
     root = Path(root)
     try:
         log = subprocess.run(
-            ["git", "log", "-p", "-U0", "--no-merges", "--format=@@C %h", "--", "*.ts", "*.tsx", "*.js", "*.jsx", "*.vue", "*.svelte",
+            ["git", "log", "-p", "-U0", "--no-merges", "--format=@@C %h", rev, "--", "*.ts", "*.tsx", "*.js", "*.jsx", "*.vue", "*.svelte",
              ":!**/generated/**", ":!**/*.d.ts"], cwd=root, capture_output=True, text=True, check=True, timeout=120).stdout
     except (OSError, subprocess.SubprocessError):
         return []
@@ -77,16 +77,20 @@ def edit_pairs(root: Path, cfg: ProjectConfig) -> list[tuple[str, str]]:
     return list(dict.fromkeys(out))
 
 
-def replacements(root: Path, cfg: ProjectConfig) -> dict[str, str]:
-    """{팀이 버린 낱말: 대신 쓰는 낱말}. 많이 나온 순."""
+def replacements(root: Path, cfg: ProjectConfig, rev: str = "HEAD", current: list[str] | None = None) -> dict[str, str]:
+    """{팀이 버린 낱말: 대신 쓰는 낱말}. 많이 나온 순.
+
+    current(지금 저장소의 문구)를 주면, 바꾼 횟수보다 더 많이 남아 있는 낱말은 뺀다:
+    팀이 버린 낱말이 아니라 특정 화면의 이름을 바꾼 것이다(예: 어느 표의 '적층' → '사양')."""
+    remain: Counter[str] = Counter(_core(t) for s in current or [] for t in s.split())
     count: Counter[tuple[str, str]] = Counter()
-    for before, after in edit_pairs(root, cfg):
+    for before, after in edit_pairs(root, cfg, rev):
         count.update(_word_swaps(before, after))
     rules: dict[str, str] = {}
     for (u, v), n in count.most_common():
         if n < MIN_USES:
             break
-        if len(_HANGUL.findall(u)) >= 2 and count[(v, u)] * 3 < n and u not in rules:
+        if len(_HANGUL.findall(u)) >= 2 and count[(v, u)] * 3 < n and remain[u] <= n and u not in rules:
             rules[u] = v
     return dict(list(rules.items())[:MAX_RULES])
 

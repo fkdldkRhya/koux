@@ -40,9 +40,18 @@ def settings(remote: bool) -> Settings:
 async def koux(repo: str, items: list[dict], remote: bool) -> list[dict]:
     s, snap = settings(remote), ROOT / repo / "snap"
     cfg = load_project_config(snap)
-    prof_path = ROOT / repo / f"profile-{'remote' if remote else 'local'}.json"  # local-brief도 같은 프로필
+    prof_path = ROOT / repo / f"profile-{'remote' if remote else 'local'}{'-v2' if WHO.endswith('-v2') else ''}.json"  # -v2: 기록 교체 규칙이 든 새 프로필
     if not prof_path.exists():  # koux init을 컷오프 시점에 돌린 것과 같다
         prof = await build_profile(snap, cfg, build_engine(s, None, quiet=True), s)
+        meta = ROOT / repo / "meta.json"  # 스냅숏에는 기록이 없다: 교체 규칙은 원래 저장소의 컷오프 커밋까지에서 배운다
+        if WHO.endswith("-v2") and meta.exists():
+            from koux.history import replacements
+
+            m = json.loads(meta.read_text())
+            from koux.profile import collect_strings
+
+            prof["replacements"] = replacements(Path(m["repo"]), load_project_config(Path(m["repo"])), m["rev"],
+                                                current=[t for t, _ in collect_strings(snap, cfg)])
         prof_path.write_text(json.dumps(prof, ensure_ascii=False, indent=1), encoding="utf-8")
     cfg.auto = json.loads(prof_path.read_text(encoding="utf-8"))
     eng, tone = build_engine(s, cfg, quiet=True), effective_tone(cfg, s.default_tone)

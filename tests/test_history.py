@@ -66,3 +66,11 @@ async def test_engine_applies_team_replacement_without_model(settings, glossary)
                             overrides={"project": {"replacements": {"넣으세요": "입력하세요", "줄이": "행이"}}})
     assert outs[0].changed and outs[0].polished == "숫자를 입력하세요." and "팀" in outs[0].reason
     assert eng.adapter.calls == [] or all("넣으세요" not in json.dumps(c, ensure_ascii=False) for c in eng.adapter.calls)
+
+
+def test_word_still_common_in_current_copy_is_not_a_team_rule(tmp_path):
+    before = ["적층 1", "적층 2", "적층 3", "값을 넣으세요.", "이름을 넣으세요.", "코드를 넣으세요"]
+    after = ["사양 1", "사양 2", "사양 3", "값을 입력하세요.", "이름을 입력하세요.", "코드를 입력하세요"]
+    r = repo_with(tmp_path, before, after)
+    current = ["적층 구성", "적층 순서", "적층 두께", "적층 없음", "값을 입력하세요."]
+    assert replacements(r, load_project_config(r), current=current) == {"넣으세요": "입력하세요"}

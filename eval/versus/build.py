@@ -98,5 +98,6 @@ name = repo.name
 items = [{"id": f"{name}-p{i}", "repo": name, "label": "pos", "text": p["before"], "gold": p["after"], "commit": p["c"]} for i, p in enumerate(pos[:n_pos])]
 items += [{"id": f"{name}-n{i}", "repo": name, "label": "neg", "text": t} for i, t in enumerate(neg)]
 (work / "items.jsonl").write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in items), encoding="utf-8")
+(work / "meta.json").write_text(json.dumps({"repo": str(repo), "cutoff": cutoff, "rev": rev}), encoding="utf-8")
 (work / "train_pairs.jsonl").write_text("".join(json.dumps(p, ensure_ascii=False) + "\n" for p in allp if p["date"] < cutoff), encoding="utf-8")
 print(f"{name} rev={rev[:8]} pairs={len(allp)} pos_candidates={len(pos)} neg_pool={len((head & old) - touched)} → pos {min(n_pos, len(pos))} neg {len(neg)}")

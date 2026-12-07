@@ -387,7 +387,7 @@ async def build_profile(root: Path, cfg: ProjectConfig, engine, settings: Settin
         prof["endings"] = ends
     from koux.history import replacements
 
-    if repl := replacements(root, cfg):
+    if repl := replacements(root, cfg, current=texts):
         prof["replacements"] = repl
     from koux.naturalness import count_awkward
 

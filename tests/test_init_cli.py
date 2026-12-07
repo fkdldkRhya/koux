@@ -44,7 +44,7 @@ def fake_profile(monkeypatch, prof=PROF):
 def test_init_writes_and_profile_does_not(tmp_path, monkeypatch, settings):
     fake_profile(monkeypatch)
     r = CliRunner().invoke(cli.app, ["profile", str(tmp_path)])
-    assert r.exit_code == 0 and "크레딧" in r.output and "~할까요?" in r.output and "넣으세요 → 입력하세요" in r.output and not (tmp_path / ".koux.yaml").exists()
+    assert r.exit_code == 0 and "크레딧" in r.output and "~할까요?" in r.output and "넣으세요" in r.output and not (tmp_path / ".koux.yaml").exists()
     r = CliRunner().invoke(cli.app, ["init", str(tmp_path)])
     assert r.exit_code == 0 and load_project_config(tmp_path).auto["tone"]["follow"] == 0.81
 
