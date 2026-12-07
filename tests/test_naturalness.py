@@ -401,6 +401,11 @@ async def test_leaked_identifier_and_proper_noun_guards(settings, glossary):
     ("다음 항목을 확인하세요.:", "punctuation_typo"),
     ("모니터링이 현재 없어요,", "punctuation_typo"),
     ("저렴한 요금 (느림) - 가끔 차단될 수 있어요)", "punctuation_typo"),
+    ("서버가 작동하면 표시할 거에요.", "ortho_typo"),
+    ("정상 값 이에요!", "ortho_typo"),
+    ("모니터링 추가r", "ortho_typo"),
+    ("클릭시 삭제됩니다.", "spacing_typo"),
+    ("복구할수 없습니다.", "spacing_typo"),
 ])
 def test_detect_mechanical_layer3_rules(text, expected_kind):
     kinds = {m.kind for m in detect_awkward(text, ComponentType.GENERAL)}
@@ -417,6 +422,12 @@ def test_detect_mechanical_layer3_rules(text, expected_kind):
     "비밀번호를 변경합니다.",
     "삭제한 문서는 되돌릴 수 없습니다.",
     "액세스 권한이 필요합니다.",
+    "정상 값이에요.",
+    "서버가 작동하면 표시할 거예요.",
+    "클릭 시 삭제됩니다.",
+    "복구할 수 없습니다.",
+    "임시 저장",
+    "즉시 적용",
 ])
 def test_detect_mechanical_layer3_ignores_clean_copy(text):
     assert detect_awkward(text, ComponentType.GENERAL) == []
