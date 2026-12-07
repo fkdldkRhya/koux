@@ -1,7 +1,7 @@
-"""Layer 4 ONNX 게이트 모델 로컬 저장소 관리 (`~/.koux/models/`).
+"""Layer 4 ONNX 게이트 모델 로컬 저장소 관리 (`~/.koux/models/` 및 패키지 내장 번들).
 
-로컬 디렉터리·아카이브(.tar.gz/.tgz/.zip)·HTTPS URL에서 ONNX 게이트 번들을 설치하고,
-활성 모델을 조회·전환·삭제한다.
+로컬 디렉터리·아카이브(.tar.gz/.tgz/.zip)·HTTPS URL·프라이빗 Hugging Face Hub(`hf://owner/repo`)에서
+ONNX 게이트 번들을 설치하고, 활성 모델을 조회·전환·삭제한다.
 """
 
 from __future__ import annotations
@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import importlib.metadata
 import json
+import os
 import re
 import shutil
 import tarfile
@@ -16,6 +17,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from koux.config import Settings
 from koux.gate import is_onnx_gate_path
@@ -24,6 +26,7 @@ MODELS_DIRNAME = "models"
 ACTIVE_FILENAME = "active.txt"
 _SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _ARCHIVE_SUFFIXES = (".tar.gz", ".tgz", ".zip")
+_HF_REPO_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
 def models_dir(home: Path) -> Path:
@@ -32,6 +35,53 @@ def models_dir(home: Path) -> Path:
 
 def active_gate_file(home: Path) -> Path:
     return models_dir(home) / ACTIVE_FILENAME
+
+
+def bundled_gate_dir() -> Path:
+    """패키지 내부에 내장된 ONNX 게이트 번들 디렉터리(`koux/bundled/gate`)를 반환한다."""
+    return Path(__file__).resolve().parent / "bundled" / "gate"
+
+
+def resolve_hf_token(explicit_token: str | None = None) -> str | None:
+    """프라이빗 Hugging Face 접근용 토큰을 명시 인자 → 환경변수 → 로컬 캐시 순으로 찾는다."""
+    if explicit_token and explicit_token.strip():
+        return explicit_token.strip()
+    for env_key in ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"):
+        val = os.environ.get(env_key, "").strip()
+        if val:
+            return val
+    hf_home = Path(os.environ.get("HF_HOME", str(Path.home() / ".cache" / "huggingface")))
+    tok_file = hf_home / "token"
+    if tok_file.is_file():
+        try:
+            val = tok_file.read_text(encoding="utf-8").strip()
+            if val:
+                return val
+        except OSError:
+            pass
+    return None
+
+
+def parse_hf_source(source: str, *, default_revision: str = "main") -> tuple[str, str, str]:
+    """`hf://owner/repo[@rev][/subdir]` 형식을 `(repo_id, revision, subdir)`로 파싱한다."""
+    if not source.startswith("hf://"):
+        raise ValueError(f"hf:// 형식이 아닙니다: {source!r}")
+    body = source[len("hf://") :].strip().strip("/")
+    parts = [p for p in body.split("/") if p]
+    if len(parts) < 2:
+        raise ValueError(f"유효하지 않은 Hugging Face 경로입니다: {source!r} (예: hf://owner/repo)")
+    owner = parts[0]
+    repo_part = parts[1]
+    revision = default_revision
+    if "@" in repo_part:
+        repo_part, rev = repo_part.split("@", 1)
+        if not rev.strip():
+            raise ValueError(f"비어 있는 revision입니다: {source!r}")
+        revision = rev.strip()
+    if not _HF_REPO_SEGMENT_RE.match(owner) or not _HF_REPO_SEGMENT_RE.match(repo_part):
+        raise ValueError(f"유효하지 않은 Hugging Face 저장소 이름입니다: {owner}/{repo_part}")
+    subdir = "/".join(parts[2:]).strip("/")
+    return f"{owner}/{repo_part}", revision, subdir
 
 
 def _sanitize_name(raw: str) -> str:
@@ -58,15 +108,19 @@ def _read_active_name(home: Path) -> str | None:
 
 
 def resolve_gate_model(settings: Settings) -> tuple[Path | None, str]:
-    """활성 게이트 모델 경로와 출처(`config` | `installed` | `none`)를 반환한다."""
+    """활성 게이트 모델 경로와 출처(`config` | `installed` | `bundled` | `disabled` | `none`)를 반환한다."""
+    if not settings.gate_enabled:
+        return None, "disabled"
     if settings.gate_model is not None:
         return settings.gate_model, "config"
     active = _read_active_name(settings.home)
-    if not active:
-        return None, "none"
-    candidate = Path(active) if ("/" in active or "\\" in active) else (models_dir(settings.home) / active)
-    if candidate.exists():
-        return candidate, "installed"
+    if active:
+        candidate = Path(active) if ("/" in active or "\\" in active) else (models_dir(settings.home) / active)
+        if candidate.exists():
+            return candidate, "installed"
+    bdir = bundled_gate_dir()
+    if bdir.is_dir() and inspect_gate_bundle(bdir)["valid"]:
+        return bdir, "bundled"
     return None, "none"
 
 
@@ -235,14 +289,123 @@ def _copy_onnx_bundle(src_dir: Path, dst_dir: Path, *, include_fp32: bool = Fals
         shutil.copy2(src_dir / fname, dst_dir / fname)
 
 
-def _download_archive(url: str, dst_file: Path, *, timeout: float = 300.0) -> None:
+def _download_file(
+    url: str,
+    dst_file: Path,
+    *,
+    headers: dict[str, str] | None = None,
+    timeout: float = 300.0,
+) -> int:
+    """단일 파일을 스트리밍 다운로드한다. HTTP 상태 코드를 반환하고 2xx가 아니면 예외를 발생시킨다."""
     import httpx
 
-    with httpx.stream("GET", url, follow_redirects=True, timeout=timeout) as resp:
+    with httpx.stream("GET", url, headers=headers, follow_redirects=True, timeout=timeout) as resp:
+        if resp.status_code == 404:
+            return 404
+        resp.raise_for_status()
+        dst_file.parent.mkdir(parents=True, exist_ok=True)
+        with dst_file.open("wb") as fh:
+            for chunk in resp.iter_bytes(chunk_size=1024 * 256):
+                fh.write(chunk)
+        return resp.status_code
+
+
+def _download_archive(
+    url: str,
+    dst_file: Path,
+    *,
+    token: str | None = None,
+    timeout: float = 300.0,
+) -> None:
+    import httpx
+
+    headers: dict[str, str] = {}
+    resolved_tok = resolve_hf_token(token) if (token or "huggingface.co" in url.lower()) else None
+    if resolved_tok:
+        headers["Authorization"] = f"Bearer {resolved_tok}"
+    with httpx.stream("GET", url, headers=headers or None, follow_redirects=True, timeout=timeout) as resp:
+        if resp.status_code in (401, 403):
+            raise PermissionError(
+                f"원격 모델 다운로드 인증에 실패했습니다(HTTP {resp.status_code}). "
+                "프라이빗 저장소라면 `--token` 또는 `HF_TOKEN` 환경변수를 설정하세요."
+            )
         resp.raise_for_status()
         with dst_file.open("wb") as fh:
             for chunk in resp.iter_bytes(chunk_size=1024 * 256):
                 fh.write(chunk)
+
+
+def _hf_resolve_url(repo_id: str, revision: str, rel_path: str) -> str:
+    endpoint = os.environ.get("HF_ENDPOINT", "https://huggingface.co").rstrip("/")
+    rev_q = quote(revision, safe="")
+    path_q = quote(rel_path.lstrip("/"), safe="/")
+    return f"{endpoint}/{repo_id}/resolve/{rev_q}/{path_q}"
+
+
+def _download_hf_bundle(
+    repo_id: str,
+    revision: str,
+    subdir: str,
+    stage_dir: Path,
+    *,
+    token: str | None = None,
+    sha256: str | None = None,
+    include_fp32: bool = False,
+    timeout: float = 300.0,
+) -> None:
+    """프라이빗·퍼블릭 Hugging Face 모델 저장소에서 ONNX 게이트 번들을 내려받는다."""
+    import httpx
+
+    resolved_tok = resolve_hf_token(token)
+    headers = {"Authorization": f"Bearer {resolved_tok}"} if resolved_tok else None
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    prefix = f"{subdir}/" if subdir else ""
+
+    def _fetch(filename: str, *, required: bool) -> bool:
+        url = _hf_resolve_url(repo_id, revision, f"{prefix}{filename}")
+        try:
+            code = _download_file(url, stage_dir / filename, headers=headers, timeout=timeout)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code in (401, 403):
+                raise PermissionError(
+                    f"프라이빗 Hugging Face 저장소({repo_id}) 접근 권한이 없습니다(HTTP {exc.response.status_code}). "
+                    "`HF_TOKEN` 환경변수, `--token` 옵션, 또는 `hf auth login`으로 인증하세요."
+                ) from exc
+            raise
+        if code == 404:
+            if required:
+                auth_hint = (
+                    " (프라이빗 저장소라면 `HF_TOKEN` 또는 `--token` 인증이 필요합니다.)"
+                    if not resolved_tok
+                    else ""
+                )
+                raise FileNotFoundError(
+                    f"Hugging Face 저장소({repo_id}@{revision})에서 '{prefix}{filename}'을(를) 찾을 수 없습니다.{auth_hint}"
+                )
+            return False
+        return True
+
+    has_int8 = _fetch("model_int8.onnx", required=False)
+    if has_int8:
+        primary_onnx = "model_int8.onnx"
+        if include_fp32:
+            _fetch("model.onnx", required=False)
+    else:
+        _fetch("model.onnx", required=True)
+        primary_onnx = "model.onnx"
+
+    _fetch("tokenizer.json", required=True)
+    _fetch("gate_meta.json", required=False)
+    _fetch("export_report.json", required=False)
+
+    if sha256:
+        actual = _sha256_file(stage_dir / primary_onnx)
+        if actual.lower() != sha256.strip().lower():
+            raise ValueError(f"SHA-256 불일치({primary_onnx}): 기대={sha256.strip().lower()}, 실제={actual}")
+
+    info = inspect_gate_bundle(stage_dir)
+    if not info["valid"] or info["format"] != "onnx":
+        raise ValueError(f"내려받은 Hugging Face 번들이 유효하지 않습니다: {info.get('error')}")
 
 
 def install_gate_bundle(
@@ -253,10 +416,20 @@ def install_gate_bundle(
     sha256: str | None = None,
     activate: bool = True,
     include_fp32: bool = False,
+    token: str | None = None,
+    revision: str = "main",
 ) -> tuple[str, Path]:
-    """로컬 디렉터리·아카이브·HTTP(S) URL에서 ONNX 게이트 번들을 `~/.koux/models/<name>`에 설치한다."""
+    """로컬 디렉터리·아카이브·HTTP(S) URL·`hf://owner/repo`에서 ONNX 게이트 번들을 `~/.koux/models/<name>`에 설치한다."""
+    is_hf = source.startswith("hf://")
     is_url = source.startswith(("http://", "https://"))
-    raw_name = name or (Path(source.split("?", 1)[0]).name if is_url else Path(source).expanduser().resolve().name)
+    if is_hf:
+        repo_id, hf_rev, hf_subdir = parse_hf_source(source, default_revision=revision)
+        default_name = hf_subdir.split("/")[-1] if hf_subdir else repo_id.split("/")[-1]
+        raw_name = name or default_name
+    elif is_url:
+        raw_name = name or Path(source.split("?", 1)[0]).name
+    else:
+        raw_name = name or Path(source).expanduser().resolve().name
     bundle_name = _sanitize_name(raw_name)
 
     store = models_dir(home)
@@ -267,10 +440,20 @@ def install_gate_bundle(
         tmp_path = Path(tmp)
         stage_dir = tmp_path / "stage"
 
-        if is_url:
+        if is_hf:
+            _download_hf_bundle(
+                repo_id,
+                hf_rev,
+                hf_subdir,
+                stage_dir,
+                token=token,
+                sha256=sha256,
+                include_fp32=include_fp32,
+            )
+        elif is_url:
             url_filename = Path(source.split("?", 1)[0]).name or "gate_bundle.tar.gz"
             archive_path = tmp_path / url_filename
-            _download_archive(source, archive_path)
+            _download_archive(source, archive_path, token=token)
             if sha256:
                 actual = _sha256_file(archive_path)
                 if actual.lower() != sha256.strip().lower():

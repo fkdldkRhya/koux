@@ -70,19 +70,29 @@ glossary:
 
 의도한 문구는 해당 줄이나 바로 윗줄에 `koux-ignore` 주석을 달아 제외할 수 있습니다.
 
-## Layer 4 경량 ONNX 게이트 · Apple Silicon MLX 백엔드 (선택)
+## Layer 4 경량 ONNX 게이트 · 모델 내장 배포 · 프라이빗 Hugging Face
 
-PyTorch 없이 `onnxruntime` + `tokenizers`만으로 자연스러운 UI 문구를 사전 필터링해 LLM 호출과 과교정을 크게 줄일 수 있습니다.
+PyTorch 없이 `onnxruntime` + `tokenizers`만으로 자연스러운 UI 문구를 사전 필터링해 LLM 호출과 과교정을 크게 줄입니다.
 
 ```bash
-pip install 'koux[gate]'
-koux gate install <ONNX-번들-경로-또는-아카이브-URL> --name v5
+# 로컬 경로·아카이브·프라이빗 Hugging Face 저장소에서 설치
+HF_TOKEN=hf_xxx koux gate install hf://<owner>/<private-repo> --name v6
 koux gate status
 koux gate score "설정을 저장했어요." --type toast
-koux gate remove v5
+koux gate remove v6
 ```
 
-설치된 활성 게이트는 `~/.koux/models/`에서 자동 인식되며, `KOUX_GATE_MODEL`을 지정하면 해당 경로가 우선합니다.
+게이트 모델 탐색 우선순위는 `KOUX_GATE_MODEL` → `~/.koux/models/active` → **패키지 내장(`koux/bundled/gate`)** 순이며, `KOUX_GATE_ENABLED=false`로 명시적으로 끌 수 있습니다.
+
+```bash
+# 1) ONNX INT8 게이트가 내장된 단일 배포 wheel + .tar.gz 빌드
+python scripts/build_bundled_dist.py --gate-dir .private-data/corpus_v2/encoder_v6_onnx
+
+# 2) 프라이빗 Hugging Face 모델 저장소 업로드 (private=True 강제)
+HF_TOKEN=hf_xxx .private-data/.venv-train/bin/python scripts/publish_hf_private.py \
+  --repo-id <owner>/<private-repo> \
+  --mlx-adapter .private-data/corpus_v2/rewriter_kanana_8b_v2
+```
 
 Apple Silicon Mac에서는 Ollama 서버 없이 `mlx-lm` 인프로세스 백엔드로 상업용(Apache-2.0) 모델을 바로 실행할 수 있습니다.
 
@@ -101,7 +111,8 @@ koux audit src/ --backend mlx --mlx-adapter /path/to/lora_adapter
 | `KOUX_MODEL` | `gemma3:12b` | 모델 태그 또는 HF MLX repo (`mlx` 기본: `Kanana-1.5-8B-4bit`) |
 | `KOUX_MLX_ADAPTER_PATH` | (없음) | `backend=mlx`일 때 적용할 로컬 LoRA 어댑터 디렉터리 |
 | `KOUX_DEFAULT_TONE` | `friendly` | 기본 톤 (`friendly` · `b2b` · `formal`) |
-| `KOUX_GATE_MODEL` | (자동/`~/.koux/models/active`) | Layer 4 ONNX/PyTorch 게이트 모델 경로 |
+| `KOUX_GATE_ENABLED` | `true` | `false`면 내장·설치 게이트를 건너뛰고 LLM 직접 호출 |
+| `KOUX_GATE_MODEL` | (자동/`installed`/`bundled`) | Layer 4 ONNX/PyTorch 게이트 모델 경로 |
 | `KOUX_GATE_THRESHOLD` | `0.70` | 게이트 확률 임계값 (미만은 LLM 스킵) |
 | `KOUX_API_KEYS` | (없음) | 쉼표로 구분한 팀 서버 인증 키 |
 | `KOUX_SERVER_URL` / `KOUX_CLIENT_KEY` | (없음) | 훅이 연결할 팀/원격 서버 |

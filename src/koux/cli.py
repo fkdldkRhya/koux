@@ -36,14 +36,17 @@ def build_engine(settings: Settings, project: ProjectConfig | None = None, *, qu
         glossary = merge_glossary(glossary, over)
     level = "quiet" if quiet else settings.log_level
     recorder = Recorder(level, make_console(), settings.log_file)
-    from koux.gate_store import resolve_gate_model
+    from koux.gate_store import onnx_runtime_status, resolve_gate_model
 
     gate = None
-    gate_path, _ = resolve_gate_model(settings)
+    gate_path, gate_source = resolve_gate_model(settings)
     if gate_path is not None:
-        from koux.gate import load_gate
+        if gate_source == "bundled" and not onnx_runtime_status()["ready"]:
+            gate = None
+        else:
+            from koux.gate import load_gate
 
-        gate = load_gate(gate_path)
+            gate = load_gate(gate_path)
     return Engine(adapter, glossary, settings, recorder, gate=gate)
 
 
@@ -548,22 +551,36 @@ def profile_cmd(
 def gate_status(
     as_json: bool = typer.Option(False, "--json", help="상태 정보를 JSON으로 출력"),
 ) -> None:
-    """활성 게이트 모델, ONNX 런타임 상태, 설치된 번들 목록을 보여 준다."""
-    from koux.gate_store import inspect_gate_bundle, list_installed_gates, onnx_runtime_status, resolve_gate_model
+    """활성 게이트 모델, ONNX 런타임 상태, 패키지 내장/설치 번들 목록을 보여 준다."""
+    from koux.gate_store import (
+        bundled_gate_dir,
+        inspect_gate_bundle,
+        list_installed_gates,
+        onnx_runtime_status,
+        resolve_gate_model,
+    )
 
     settings = load_settings()
     rt = onnx_runtime_status()
     active_path, source = resolve_gate_model(settings)
     active_info = inspect_gate_bundle(active_path) if active_path is not None else None
+    bdir = bundled_gate_dir()
+    bundled_info = inspect_gate_bundle(bdir) if bdir.exists() else None
     installed = list_installed_gates(settings.home)
 
     payload = {
         "runtime": rt,
+        "enabled": settings.gate_enabled,
         "threshold": settings.gate_threshold,
         "active": {
             "source": source,
             "path": str(active_path) if active_path is not None else None,
             "info": active_info,
+        },
+        "bundled": {
+            "available": bool(bundled_info and bundled_info["valid"]),
+            "path": str(bdir),
+            "info": bundled_info,
         },
         "installed": installed,
     }
@@ -580,9 +597,16 @@ def gate_status(
     )
     grid.add_row("ONNX 런타임", rt_text)
     if active_path is not None and active_info is not None:
-        src_lbl = "KOUX_GATE_MODEL" if source == "config" else "~/.koux/models/active"
+        src_labels = {
+            "config": "KOUX_GATE_MODEL",
+            "installed": "~/.koux/models/active",
+            "bundled": "패키지 내장 (bundled)",
+        }
+        src_lbl = src_labels.get(source, source)
         status_tag = "[green]유효[/]" if active_info["valid"] else f"[red]오류: {escape(str(active_info['error']))}[/]"
         grid.add_row("활성 게이트", f"{escape(str(active_path))} ({src_lbl}) · {active_info['format']} · {active_info['size_mb']:.1f} MB · {status_tag}")
+    elif source == "disabled":
+        grid.add_row("활성 게이트", "[yellow]비활성화됨 (KOUX_GATE_ENABLED=false)[/]")
     else:
         grid.add_row("활성 게이트", "[dim]미설정 (LLM 직접 호출)[/]")
     grid.add_row("임계값", f"{settings.gate_threshold:.2f} (KOUX_GATE_THRESHOLD)")
@@ -600,9 +624,11 @@ def gate_status(
 
 @gate_app.command("install")
 def gate_install(
-    source: str = typer.Argument(..., help="로컬 ONNX 디렉터리, .tar.gz/.zip 아카이브, 또는 HTTPS URL"),
+    source: str = typer.Argument(..., help="로컬 ONNX 디렉터리, .tar.gz/.zip 아카이브, HTTPS URL, 또는 hf://owner/repo"),
     name: str | None = typer.Option(None, "--name", "-n", help="설치 이름 (생략 시 소스 이름 사용)"),
     sha256: str | None = typer.Option(None, "--sha256", help="선택적 SHA-256 해시 검증"),
+    token: str | None = typer.Option(None, "--token", help="프라이빗 Hugging Face/HTTPS 인증 토큰 (생략 시 HF_TOKEN 또는 로컬 로그인 토큰 사용)"),
+    revision: str = typer.Option("main", "--revision", help="hf:// 저장소 브랜치·태그·커밋 (기본: main)"),
     no_activate: bool = typer.Option(False, "--no-activate", help="설치만 하고 활성 모델은 바꾸지 않음"),
     include_fp32: bool = typer.Option(False, "--include-fp32", help="INT8 외에 FP32 model.onnx도 함께 복사"),
 ) -> None:
@@ -620,6 +646,8 @@ def gate_install(
                 sha256=sha256,
                 activate=not no_activate,
                 include_fp32=include_fp32,
+                token=token,
+                revision=revision,
             )
     except Exception as exc:
         con.print(f"[red]설치 실패: {escape(str(exc))}[/]")

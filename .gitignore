@@ -6,3 +6,5 @@ __pycache__/
 dist/
 .env
 .private-data/
+src/koux/bundled/gate/*.onnx
+src/koux/bundled/gate/*.json

@@ -274,9 +274,11 @@ def test_cli_gate_commands(tmp_path, settings, monkeypatch):
 
     import koux.cli as cli
     import koux.gate as gate_mod
+    import koux.gate_store as gate_store
 
     runner = CliRunner()
     monkeypatch.setattr(cli, "Settings", lambda: settings)
+    monkeypatch.setattr(gate_store, "bundled_gate_dir", lambda: tmp_path / "no_bundled_gate")
 
     # Initial status: no active gate
     r0 = runner.invoke(cli.app, ["gate", "status", "--json"])
@@ -324,5 +326,97 @@ def test_cli_gate_commands(tmp_path, settings, monkeypatch):
     assert r_rm.exit_code == 0, r_rm.output
     r_after = runner.invoke(cli.app, ["gate", "status", "--json"])
     assert json.loads(r_after.stdout)["active"]["source"] == "none"
+
+
+def test_gate_store_bundled_priority_and_disabled(tmp_path, settings, monkeypatch):
+    import koux.gate_store as gate_store
+
+    bundled = _make_fake_onnx_bundle(tmp_path / "bundled_gate", include_fp32=False)
+    monkeypatch.setattr(gate_store, "bundled_gate_dir", lambda: bundled)
+
+    # 1) Falls back to bundled when no config and no installed gate
+    assert gate_store.resolve_gate_model(settings) == (bundled, "bundled")
+
+    # 2) gate_enabled=False overrides bundled
+    disabled = settings.model_copy(update={"gate_enabled": False})
+    assert gate_store.resolve_gate_model(disabled) == (None, "disabled")
+
+    # 3) Installed gate takes precedence over bundled
+    inst_src = _make_fake_onnx_bundle(tmp_path / "inst_src", include_fp32=False)
+    _, installed = gate_store.install_gate_bundle(str(inst_src), settings.home, name="v6_local")
+    assert gate_store.resolve_gate_model(settings) == (installed, "installed")
+
+    # 4) Explicit config gate_model takes highest precedence
+    explicit_src = _make_fake_onnx_bundle(tmp_path / "explicit_src", include_fp32=False)
+    cfg_settings = settings.model_copy(update={"gate_model": explicit_src})
+    assert gate_store.resolve_gate_model(cfg_settings) == (explicit_src, "config")
+
+
+def test_parse_hf_source_and_token_resolution(tmp_path, monkeypatch):
+    from koux.gate_store import parse_hf_source, resolve_hf_token
+
+    assert parse_hf_source("hf://myorg/koux-gate") == ("myorg/koux-gate", "main", "")
+    assert parse_hf_source("hf://myorg/koux-gate@v1.2") == ("myorg/koux-gate", "v1.2", "")
+    assert parse_hf_source("hf://myorg/koux-gate@rev1/sub/dir") == ("myorg/koux-gate", "rev1", "sub/dir")
+    with pytest.raises(ValueError):
+        parse_hf_source("hf://only-one-part")
+
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    monkeypatch.delenv("HUGGING_FACE_HUB_TOKEN", raising=False)
+    hf_home = tmp_path / "hf_home"
+    hf_home.mkdir()
+    (hf_home / "token").write_text("hf_cached_tok\n", encoding="utf-8")
+    monkeypatch.setenv("HF_HOME", str(hf_home))
+
+    assert resolve_hf_token() == "hf_cached_tok"
+    monkeypatch.setenv("HF_TOKEN", "hf_env_tok")
+    assert resolve_hf_token() == "hf_env_tok"
+    assert resolve_hf_token("hf_explicit_tok") == "hf_explicit_tok"
+
+
+def test_gate_store_install_from_private_hf_repo(tmp_path, settings, respx_mock, monkeypatch):
+    import hashlib
+
+    import httpx
+
+    from koux.gate_store import install_gate_bundle, resolve_gate_model
+
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    monkeypatch.delenv("HUGGING_FACE_HUB_TOKEN", raising=False)
+    monkeypatch.setenv("HF_HOME", str(tmp_path / "empty_hf"))
+
+    onnx_bytes = b"private-int8-onnx-weights"
+    onnx_sha = hashlib.sha256(onnx_bytes).hexdigest()
+    tok_bytes = b'{"version":"1.0"}'
+    meta_bytes = b'{"format":"onnx","onnx_file":"model_int8.onnx","max_len":160}\n'
+
+    base = "https://huggingface.co/myorg/koux-gate-v6/resolve/v1"
+
+    def _auth_check(request: httpx.Request, payload: bytes) -> httpx.Response:
+        if request.headers.get("Authorization") != "Bearer hf_private_secret":
+            return httpx.Response(401, text="Unauthorized")
+        return httpx.Response(200, content=payload)
+
+    respx_mock.get(f"{base}/model_int8.onnx").mock(side_effect=lambda req: _auth_check(req, onnx_bytes))
+    respx_mock.get(f"{base}/tokenizer.json").mock(side_effect=lambda req: _auth_check(req, tok_bytes))
+    respx_mock.get(f"{base}/gate_meta.json").mock(side_effect=lambda req: _auth_check(req, meta_bytes))
+    respx_mock.get(f"{base}/export_report.json").mock(return_value=httpx.Response(404))
+
+    # 1) Without token -> PermissionError with clear private repo hint
+    with pytest.raises(PermissionError, match="프라이빗 Hugging Face"):
+        install_gate_bundle("hf://myorg/koux-gate-v6@v1", settings.home)
+
+    # 2) With valid private token + SHA-256 -> succeeds and activates
+    bname, installed = install_gate_bundle(
+        "hf://myorg/koux-gate-v6@v1",
+        settings.home,
+        token="hf_private_secret",
+        sha256=onnx_sha,
+    )
+    assert bname == "koux-gate-v6"
+    assert (installed / "model_int8.onnx").read_bytes() == onnx_bytes
+    assert (installed / "tokenizer.json").read_bytes() == tok_bytes
+    assert resolve_gate_model(settings) == (installed, "installed")
+
 
 
