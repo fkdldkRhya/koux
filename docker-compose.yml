@@ -22,6 +22,7 @@ services:
       KOUX_GATE_THRESHOLD: "${KOUX_GATE_THRESHOLD:-0.70}"
       KOUX_DEFAULT_TONE: "${KOUX_DEFAULT_TONE:-friendly}"
       KOUX_LOG_LEVEL: "${KOUX_LOG_LEVEL:-info}"
+      FORCE_COLOR: "${FORCE_COLOR:-1}"
     volumes:
       # Mount local ~/.koux (e.g. installed ONNX gate in ~/.koux/models/active)
       - "${KOUX_DATA_DIR:-./.koux-data}:/data/koux"

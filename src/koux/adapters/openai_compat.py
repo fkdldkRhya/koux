@@ -72,10 +72,10 @@ class OpenAICompatAdapter(ModelAdapter):
             r.raise_for_status()
             ids = [m.get("id") for m in (r.json().get("data") or [])]
         except (httpx.HTTPError, ValueError):
-            return False, f"모델 서버에 연결할 수 없어요 ({self.base_url}). 예: ollama serve"
+            return False, f"unreachable ({self.base_url}) — run: ollama serve"
         if self.model not in ids:
-            return False, f"모델 없음: {self.model} — 예: ollama pull {self.model}"
-        return True, "연결됨"
+            return False, f"model not found: {self.model} — run: ollama pull {self.model}"
+        return True, "connected"
 
     async def close(self) -> None:
         await self._client.aclose()

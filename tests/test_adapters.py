@@ -111,7 +111,7 @@ async def test_mlx_health_checks_paths_and_ok(monkeypatch, settings, tmp_path):
     monkeypatch.setattr(importlib.util, "find_spec", lambda name: object())
     missing = tmp_path / "no_adapter"
     ok, msg = await MlxAdapter(settings.model_copy(update={"backend": "mlx", "mlx_adapter_path": missing})).health()
-    assert not ok and "어댑터" in msg
+    assert not ok and "adapter not found" in msg
 
     adp = tmp_path / "lora_v2"
     adp.mkdir()
@@ -123,7 +123,7 @@ async def test_mlx_health_checks_paths_and_ok(monkeypatch, settings, tmp_path):
     ok_local, msg_local = await MlxAdapter(
         settings.model_copy(update={"backend": "mlx", "model": str(tmp_path / "missing_model")})
     ).health()
-    assert not ok_local and "로컬 MLX 모델" in msg_local
+    assert not ok_local and "local MLX model not found" in msg_local
 
 
 async def test_mlx_generate_with_mocked_mlx_lm(monkeypatch, settings, tmp_path):

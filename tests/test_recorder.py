@@ -33,7 +33,7 @@ def test_quiet_prints_nothing_for_requests(trace_outcomes):
 
 def test_info_one_line(trace_outcomes):
     s = _run("info", trace_outcomes)
-    assert s.count("\n") == 1 and "→ 1건 수정" in s and "abcd" in s and "audit" in s
+    assert s.count("\n") == 1 and "1/2 changed" in s and "EDIT" in s and "abcd" in s and "audit" in s
 
 
 def test_info_hides_item_diff(trace_outcomes):
@@ -70,4 +70,5 @@ def test_fallback_warns_in_info():
     t = Trace(client="local", tool="audit")
     s = io.StringIO()
     Recorder("info", Console(file=s, width=200), None).emit(t, [ItemOutcome(id="1", original="가", polished="가", changed=False, fallback_reason="model_unavailable: x")])
-    assert "폴백" in s.getvalue()
+    out = s.getvalue()
+    assert "WARN" in out and "fallback" in out

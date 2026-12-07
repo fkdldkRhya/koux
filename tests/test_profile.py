@@ -167,6 +167,6 @@ async def test_profile_records_and_prints_awkward_counts(tmp_path, settings, glo
     con = Console(file=buf, force_terminal=False, width=120)
     _print_profile(con, p, r)
     rendered = buf.getvalue()
-    assert "어색한 조어 패턴 2건" in rendered
-    assert "구어 괄호 부사 1건" in rendered
-    assert "모호한 관형어 1건" in rendered
+    assert "Awkward patterns (2):" in rendered
+    assert "colloquial_adverb (1)" in rendered
+    assert "ambiguous_adnominal (1)" in rendered

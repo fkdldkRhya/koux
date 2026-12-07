@@ -156,7 +156,7 @@ def test_cli_audit_gate_only_formats_and_fail_on_issue(tmp_path: Path, monkeypat
     # Table format (Rich console outputs to stderr)
     r_tbl = runner.invoke(app, ["audit", str(src), "--gate-only", "--format", "table"])
     assert r_tbl.exit_code == 0
-    assert "문구 교정 · 2/2건 (friendly · gate-only)" in r_tbl.output
+    assert "koux audit · 2/2 issues (friendly · gate-only)" in r_tbl.output
     assert "엑세스" in r_tbl.output
 
 

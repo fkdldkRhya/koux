@@ -103,17 +103,17 @@ class MlxAdapter(ModelAdapter):
 
     async def health(self) -> tuple[bool, str]:
         if importlib.util.find_spec("mlx_lm") is None:
-            return False, "mlx-lm 미설치 — 예: uv pip install 'koux[mlx]'"
+            return False, "mlx-lm not installed — run: uv pip install 'koux[mlx]'"
         if self.adapter_path is not None:
             resolved = self.adapter_path.expanduser()
             if not resolved.exists():
-                return False, f"MLX 어댑터 없음: {resolved}"
+                return False, f"MLX adapter not found: {resolved}"
         if self.model.startswith(("/", ".", "~")):
             model_path = Path(self.model).expanduser()
             if not model_path.exists():
-                return False, f"로컬 MLX 모델 없음: {model_path}"
+                return False, f"local MLX model not found: {model_path}"
         suffix = f" + {self.adapter_path.name}" if self.adapter_path else ""
-        return True, f"MLX 로컬 준비됨 ({self.model}{suffix})"
+        return True, f"ready (local mlx: {self.model}{suffix})"
 
     async def close(self) -> None:
         self._loaded_model = None

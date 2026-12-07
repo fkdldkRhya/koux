@@ -29,7 +29,7 @@ class Recorder:
                 if o.changed:
                     self.console.print(f"    [dim]#{escape(o.id)}[/] {escape(o.original)} [dim]→[/] [green]{escape(o.polished)}[/]  [dim]{escape(o.reason)}[/]", soft_wrap=True)
                 elif o.fallback_reason:
-                    self.console.print(f"    [dim]#{escape(o.id)}[/] {escape(o.original)} [yellow]원문 유지: {escape(o.fallback_reason)}[/]", soft_wrap=True)
+                    self.console.print(f"    [dim]#{escape(o.id)}[/] {escape(o.original)} [yellow]kept: {escape(o.fallback_reason)}[/]", soft_wrap=True)
             for s in trace.steps:
                 if s.name in ("validate", "repair", "fallback") and (s.data.get("failed") or s.name != "validate"):
                     info = {k: v for k, v in s.data.items() if k not in ("messages", "raw")}
