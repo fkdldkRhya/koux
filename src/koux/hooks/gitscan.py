@@ -22,14 +22,25 @@ def _git(cwd: Path, *args: str) -> str | None:
     return r.stdout if r.returncode == 0 else None
 
 
-def scan_git_changes(cwd: Path) -> list[EditedFile]:
-    """수정된 추적 파일은 추가된 줄 덩어리(hunk)별로, 새 파일은 전체(changed_text=None)로."""
+def scan_git_changes(cwd: Path, base: str | None = None) -> list[EditedFile]:
+    """수정된 추적 파일은 추가된 줄 덩어리(hunk)별로, 새 파일은 전체(changed_text=None)로.
+
+    `base`가 주어지면(예: CI PR의 `origin/main`) `base...HEAD` 커밋 차이를 스캔한다.
+    """
     top = _git(cwd, "rev-parse", "--show-toplevel")
     if not top:
         return []
     root = Path(top.strip())
     out: list[EditedFile] = []
-    diff = _git(root, "diff", "HEAD", "-U0", "--no-color", "--no-ext-diff", "--no-textconv") or ""
+
+    if base:
+        ref = base.strip()
+        if not ref or ref.startswith("-"):
+            raise ValueError(f"유효하지 않은 git 기준 ref입니다: {base!r}")
+        diff = _git(root, "diff", f"{ref}...HEAD", "-U0", "--no-color", "--no-ext-diff", "--no-textconv") or ""
+    else:
+        diff = _git(root, "diff", "HEAD", "-U0", "--no-color", "--no-ext-diff", "--no-textconv") or ""
+
     current: Path | None = None
     added: list[str] = []
 
@@ -48,7 +59,9 @@ def scan_git_changes(cwd: Path) -> list[EditedFile]:
         elif line.startswith("+") and current is not None:
             added.append(line[1:])
     flush()
-    untracked = _git(root, "ls-files", "--others", "--exclude-standard") or ""
-    for name in untracked.splitlines():
-        out.append(EditedFile(root / name, None))
+
+    if not base:
+        untracked = _git(root, "ls-files", "--others", "--exclude-standard") or ""
+        for name in untracked.splitlines():
+            out.append(EditedFile(root / name, None))
     return out[:MAX_FILES]

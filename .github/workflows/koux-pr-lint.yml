@@ -1,0 +1,49 @@
+name: koux PR Korean UX Lint
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  ux-lint:
+    name: Korean UX Lint (CPU gate-only)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout with base history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.12
+        run: uv python install 3.12
+
+      - name: Install koux with ONNX gate runtime
+        run: uv sync --frozen --extra gate
+
+      - name: Fetch private ONNX gate model (optional)
+        if: ${{ vars.KOUX_PRIVATE_GATE_REPO != '' && secrets.HF_TOKEN != '' }}
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          KOUX_PRIVATE_GATE_REPO: ${{ vars.KOUX_PRIVATE_GATE_REPO }}
+        run: |
+          uv run koux gate install "hf://${KOUX_PRIVATE_GATE_REPO}"
+
+      - name: Run koux audit on PR diff
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -o pipefail
+          uv run koux audit --diff --base "origin/${BASE_REF}" --gate-only --format github
+          {
+            echo "## koux Korean UX Lint"
+            echo ""
+            uv run koux audit --diff --base "origin/${BASE_REF}" --gate-only --format markdown
+          } >> "$GITHUB_STEP_SUMMARY"

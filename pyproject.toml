@@ -3,6 +3,7 @@ name = "koux"
 version = "0.1.0"
 description = "한국어 UX 라이팅 하네스 — MCP 서버와 코딩 에이전트 훅"
 readme = "README.md"
+license = "Apache-2.0"
 authors = [
     { name = "fkdldkRhya", email = "fkdldkrhya@hanyang.ac.kr" }
 ]

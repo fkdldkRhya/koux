@@ -1,0 +1,29 @@
+services:
+  koux:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: koux:latest
+    container_name: koux-server
+    restart: unless-stopped
+    ports:
+      - "${KOUX_PORT:-8000}:8000"
+    environment:
+      # Inference backend (default: host Ollama; swap for vLLM / OpenAI-compatible endpoint)
+      KOUX_BACKEND: "${KOUX_BACKEND:-openai_compat}"
+      KOUX_BASE_URL: "${KOUX_BASE_URL:-http://host.docker.internal:11434/v1}"
+      KOUX_MODEL: "${KOUX_MODEL:-qwen3:4b}"
+      KOUX_API_BASE_KEY: "${KOUX_API_BASE_KEY:-}"
+      # Team auth & rate limit (comma-separated keys; empty = no auth)
+      KOUX_API_KEYS: "${KOUX_API_KEYS:-}"
+      KOUX_RATE_LIMIT_PER_MIN: "${KOUX_RATE_LIMIT_PER_MIN:-120}"
+      # Layer 4 ONNX gate
+      KOUX_GATE_ENABLED: "${KOUX_GATE_ENABLED:-true}"
+      KOUX_GATE_THRESHOLD: "${KOUX_GATE_THRESHOLD:-0.70}"
+      KOUX_DEFAULT_TONE: "${KOUX_DEFAULT_TONE:-friendly}"
+      KOUX_LOG_LEVEL: "${KOUX_LOG_LEVEL:-info}"
+    volumes:
+      # Mount local ~/.koux (e.g. installed ONNX gate in ~/.koux/models/active)
+      - "${KOUX_DATA_DIR:-./.koux-data}:/data/koux"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"

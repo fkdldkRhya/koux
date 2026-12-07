@@ -1,0 +1,15 @@
+.git/
+.github/
+.venv/
+.private-data/
+.pytest_cache/
+.koux-data/
+__pycache__/
+*.pyc
+.DS_Store
+.env
+dist/
+eval/
+tests/
+docs/
+scripts/

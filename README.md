@@ -17,10 +17,26 @@ uv tool install .            # koux 명령 설치
 ollama serve &               # 로컬 모델 서버 (OpenAI 호환 엔드포인트)
 ollama pull gemma3:12b       # 기본 로컬 모델 (KOUX_MODEL 또는 --model로 변경 가능)
 
+koux doctor                  # ONNX 게이트·추론 백엔드·.koux.yaml·코딩 에이전트 원커맨드 진단
 koux check "이 줄을 뺍니다" --type button
 koux audit src/              # 파일·폴더 일괄 검수 + 도메인 UX 추천
 koux audit --diff --advise   # git 변경분 검수 + 비즈니스 맥락 대안 문구 생성
+koux audit --base origin/main --gate-only --format markdown  # LLM 없이 CPU만으로 PR 린트
 ```
+
+## CI / PR 자동 린트 (LLM 없이 CPU 전용)
+
+CI 러너에서 GPU나 로컬 LLM 서버 없이 Layer 3 규칙·프로젝트 금지어·Layer 4 ONNX 게이트만으로 PR 변경분을 1초 내외로 린트할 수 있습니다.
+
+```bash
+# GitHub Actions 인라인 어노테이션 + 이슈 발견 시 실패(exit 1)
+koux audit --diff --base origin/main --gate-only --format github --fail-on-issue
+
+# PR 코멘트 / $GITHUB_STEP_SUMMARY 용 Markdown 리포트
+koux audit --diff --base origin/main --gate-only --format markdown
+```
+
+저장소에 기본 워크플로 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)과 [`.github/workflows/koux-pr-lint.yml`](.github/workflows/koux-pr-lint.yml)이 포함되어 있으며, 프라이빗 ONNX 게이트 저장소를 쓰려면 GitHub Secrets/Variables에 `HF_TOKEN`과 `KOUX_PRIVATE_GATE_REPO`를 설정하면 자동 연동됩니다.
 
 ## 에이전트에 연결
 
@@ -46,10 +62,15 @@ Claude Code는 플러그인으로도 실행할 수 있습니다: `claude --plugi
 ## 팀 / 온프레미스 서버
 
 ```bash
+# 직접 실행
 KOUX_API_KEYS=키1,키2 KOUX_HOST=0.0.0.0 koux serve
+
+# Docker Compose 1커맨드 배포 (호스트 Ollama/vLLM 연동 + /health 헬스체크)
+KOUX_API_KEYS=키1,키2 KOUX_MODEL=qwen3:4b docker compose up -d --build
 ```
 
 - MCP 엔드포인트: `http://<호스트>:8000/mcp` (`Authorization: Bearer <키>`)
+- 헬스체크: `GET http://<호스트>:8000/health`
 - 훅 연동: `KOUX_SERVER_URL`, `KOUX_CLIENT_KEY` 설정
 - 추론 백엔드 교체: `KOUX_BASE_URL`, `KOUX_MODEL`, `KOUX_API_BASE_KEY`로 로컬 Ollama, 사내 GPU 서버, 연결형 API를 동일 인터페이스로 전환할 수 있습니다.
 

@@ -1,4 +1,4 @@
-"""koux CLI: serve · check · eval · hook · install · gate."""
+"""koux CLI: serve · check · audit · eval · hook · install · gate · doctor."""
 
 import asyncio
 import json
@@ -114,15 +114,94 @@ def check(
     con.print(Panel(body, title=f"koux · {type_.value} · {t.value}", title_align="left", box=box.ROUNDED, border_style="#8B5CF6", expand=False))
 
 
+def _md_cell(text: str) -> str:
+    return text.replace("\\", "\\\\").replace("|", "\\|").replace("\r\n", " ").replace("\n", " ").strip()
+
+
+def _gh_escape_prop(value: str) -> str:
+    return (
+        value.replace("%", "%25")
+        .replace("\r", "%0D")
+        .replace("\n", "%0A")
+        .replace(":", "%3A")
+        .replace(",", "%2C")
+    )
+
+
+def _gh_escape_msg(value: str) -> str:
+    return value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def _rel_path(path: str | None, root: Path) -> str:
+    if not path:
+        return ""
+    try:
+        return Path(path).resolve().relative_to(root.resolve()).as_posix()
+    except ValueError:
+        return path
+
+
+def _render_audit_markdown(res, root: Path, tone: Tone, *, gate_only: bool) -> str:
+    if res.checked_count == 0:
+        return "✅ **koux**: 검수할 한국어 문구가 없어요."
+    mode = " · gate-only" if gate_only else ""
+    if not res.issues and not res.advisories:
+        return f"✅ **koux**: {res.checked_count}건 검수 완료 ({tone.value}{mode}) — 고칠 한국어 UX 문구가 없어요."
+    lines: list[str] = [f"### koux 한국어 UX 검수 결과 ({res.issue_count}/{res.checked_count}건 · {tone.value}{mode})", ""]
+    if res.issues:
+        lines.extend(["| 위치 | 원문 | 수정안 | 이유 |", "| --- | --- | --- | --- |"])
+        for iss in res.issues:
+            loc = _rel_path(iss.file, root) + (f":{iss.line}" if iss.line else "")
+            lines.append(
+                f"| `{_md_cell(loc)}` | {_md_cell(iss.original)} | **{_md_cell(iss.suggested)}** | {_md_cell(iss.reason)} |"
+            )
+        lines.append("")
+    else:
+        lines.extend([f"✅ 문구 교정 이슈 없음 ({res.checked_count}건 검수).", ""])
+    if res.advisories:
+        lines.extend([f"#### 비즈니스 맥락 UX 추천 ({len(res.advisories)}건)", ""])
+        lines.extend(["| 위치 | 용어/표현 | 추천 방향 |", "| --- | --- | --- |"])
+        for adv in res.advisories:
+            loc = _rel_path(adv.file, root) + (f":{adv.line}" if adv.line else "")
+            lines.append(f"| `{_md_cell(loc)}` | `{_md_cell(adv.term)}` | {_md_cell(adv.suggestion)} |")
+        lines.append("")
+    if res.failed_ids:
+        lines.append(f"> ⚠️ 미검수 {len(res.failed_ids)}건 (모델 응답 실패)")
+    return "\n".join(lines).rstrip()
+
+
+def _render_audit_github(res, root: Path) -> str:
+    if res.checked_count == 0:
+        return "::notice title=koux::검수할 한국어 문구가 없습니다."
+    if not res.issues:
+        return f"::notice title=koux::한국어 UX 검수 완료 ({res.checked_count}건 중 이슈 0건)"
+    lines: list[str] = []
+    for iss in res.issues:
+        props: list[str] = []
+        rel = _rel_path(iss.file, root)
+        if rel:
+            props.append(f"file={_gh_escape_prop(rel)}")
+        if iss.line:
+            props.append(f"line={iss.line}")
+        props.append("title=koux UX lint")
+        msg = f'원문: "{iss.original}" → {iss.suggested} ({iss.reason})'
+        lines.append(f"::warning {','.join(props)}::{_gh_escape_msg(msg)}")
+    return "\n".join(lines)
+
+
 @app.command()
 def audit(
     paths: list[Path] = typer.Argument(None, help="검수할 파일 또는 폴더 (생략하면 현재 폴더 또는 --diff)"),
     diff: bool = typer.Option(False, "--diff", help="git 변경분만 검수"),
+    base: str | None = typer.Option(None, "--base", help="PR/커밋 diff 기준 ref (예: origin/main). 지정하면 자동으로 --diff 모드"),
+    gate_only: bool = typer.Option(False, "--gate-only", help="LLM 없이 CPU만으로 Layer 3 규칙·금지어·Layer 4 ONNX 게이트 린트 실행 (CI/PR용)"),
     tone: Tone | None = typer.Option(None, "--tone", help="톤 (기본: .koux.yaml > KOUX_DEFAULT_TONE)"),
     advise: bool = typer.Option(False, "--advise", help="도메인 모호성이 감지된 문구에 비즈니스 맥락 기반 UX 대안까지 생성"),
     include_api_docs: bool = typer.Option(False, "--include-api-docs", help="OpenAPI/Swagger·@Api* 문서도 함께 검수"),
     limit: int = typer.Option(100, "--limit", help="최대 검수 문구 수"),
-    as_json: bool = typer.Option(False, "--json", help="결과 JSON을 stdout으로"),
+    fmt: str = typer.Option("table", "--format", "-f", help="출력 형식: table | json | markdown | github"),
+    fail_on_issue: bool = typer.Option(False, "--fail-on-issue", help="이슈가 1건 이상 발견되면 종료 코드 1 반환 (CI 게이트용)"),
+    as_json: bool = typer.Option(False, "--json", help="결과 JSON을 stdout으로 (--format json 단축)"),
     model: str | None = typer.Option(None, "--model", "-m", help=MODEL_HELP),
     backend: str | None = typer.Option(None, "--backend", help=BACKEND_HELP),
     mlx_adapter: Path | None = typer.Option(None, "--mlx-adapter", help=MLX_ADAPTER_HELP),
@@ -131,12 +210,15 @@ def audit(
     from koux.hooks.extract import extract_strings, is_explicitly_included, is_target, is_test_file
     from koux.hooks.gitscan import scan_git_changes
     from koux.profile import _files
-    from koux.types import CopyItem
+    from koux.types import AuditResult, CopyItem
+
+    out_fmt = "json" if as_json else fmt.lower()
+    if out_fmt not in ("table", "json", "markdown", "github"):
+        raise typer.BadParameter("출력 형식은 table, json, markdown, github 중 하나여야 합니다.")
 
     anchor = (paths[0] if paths else Path.cwd()).resolve()
     project = load_project_config(anchor if anchor.is_dir() else anchor.parent)
     settings = load_settings(model, backend=backend, mlx_adapter=mlx_adapter)
-    engine = build_engine(settings, project, quiet=True)
     t = resolve_tone(tone, project, settings)
 
     items: list[CopyItem] = []
@@ -169,8 +251,12 @@ def audit(
                 line=fd.line or None,
             ))
 
-    if diff:
-        for ef in scan_git_changes(project.root):
+    if diff or base is not None:
+        try:
+            edited = scan_git_changes(project.root, base=base)
+        except ValueError as exc:
+            raise typer.BadParameter(str(exc)) from exc
+        for ef in edited:
             add_file(ef.path, ef.changed_text)
     else:
         targets = paths or [Path.cwd()]
@@ -186,48 +272,93 @@ def audit(
 
     con = make_console()
     if not items:
-        if as_json:
+        empty_res = AuditResult(checked_count=0, issue_count=0, issues=[], request_id="", advisories=[])
+        if out_fmt == "json":
             typer.echo(json.dumps({"checked_count": 0, "issue_count": 0, "issues": [], "advisories": []}, ensure_ascii=False))
+        elif out_fmt == "markdown":
+            typer.echo(_render_audit_markdown(empty_res, project.root, t, gate_only=gate_only))
+        elif out_fmt == "github":
+            typer.echo(_render_audit_github(empty_res, project.root))
         else:
             con.print("[dim]검수할 한국어 문구가 없어요.[/]")
         return
 
-    with con.status(f"{settings.model}로 {len(items)}건 검수 중…"):
-        res = asyncio.run(engine.audit(items, t, advise=advise))
+    if gate_only:
+        from koux.gate import gate_lint_items, load_gate
+        from koux.gate_store import onnx_runtime_status, resolve_gate_model
 
-    if as_json:
-        typer.echo(res.model_dump_json())
-        return
+        glossary = load_glossary(settings.glossary_path)
+        over = project_overrides(project) if project else None
+        if over:
+            glossary = merge_glossary(glossary, over)
+        avoid_map = glossary.project.avoid if glossary.project else {}
+        concepts_map = glossary.project.concepts if glossary.project else {}
 
-    def rel(p: str | None) -> str:
-        if not p:
-            return ""
-        try:
-            return Path(p).resolve().relative_to(project.root.resolve()).as_posix()
-        except ValueError:
-            return p
+        gate = None
+        gate_path, gate_source = resolve_gate_model(settings)
+        if gate_path is not None:
+            if not (gate_source == "bundled" and not onnx_runtime_status()["ready"]):
+                gate = load_gate(gate_path)
 
-    if res.issues:
-        tbl = Table(box=box.SIMPLE_HEAD, title=f"문구 교정 · {res.issue_count}/{res.checked_count}건 ({t.value})", title_justify="left")
-        for col in ("위치", "원문", "수정안", "이유"):
-            tbl.add_column(col)
-        for iss in res.issues:
-            loc = rel(iss.file) + (f":{iss.line}" if iss.line else "")
-            tbl.add_row(escape(loc), escape(iss.original), f"[green]{escape(iss.suggested)}[/]", escape(iss.reason))
-        con.print(tbl)
+        if out_fmt == "table":
+            with con.status(f"게이트(CPU)로 {len(items)}건 린트 중…"):
+                res = gate_lint_items(
+                    items,
+                    t,
+                    avoid=avoid_map,
+                    concepts=concepts_map,
+                    gate=gate,
+                    threshold=settings.gate_threshold,
+                )
+        else:
+            res = gate_lint_items(
+                items,
+                t,
+                avoid=avoid_map,
+                concepts=concepts_map,
+                gate=gate,
+                threshold=settings.gate_threshold,
+            )
     else:
-        con.print(f"[green]{res.checked_count}건 검수 완료 — 고칠 문구가 없어요.[/]")
+        engine = build_engine(settings, project, quiet=True)
+        if out_fmt == "table":
+            with con.status(f"{settings.model}로 {len(items)}건 검수 중…"):
+                res = asyncio.run(engine.audit(items, t, advise=advise))
+        else:
+            res = asyncio.run(engine.audit(items, t, advise=advise))
 
-    if res.advisories:
-        atbl = Table(box=box.SIMPLE_HEAD, title=f"비즈니스 맥락 UX 추천 · {len(res.advisories)}건", title_justify="left")
-        for col in ("위치", "용어/표현", "추천 방향"):
-            atbl.add_column(col)
-        for adv in res.advisories:
-            loc = rel(adv.file) + (f":{adv.line}" if adv.line else "")
-            atbl.add_row(escape(loc), f"[yellow]{escape(adv.term)}[/]", f"[cyan]{escape(adv.suggestion)}[/]")
-        con.print(atbl)
-    if res.failed_ids:
-        con.print(f"[yellow]미검수 {len(res.failed_ids)}건 (모델 응답 실패)[/]")
+    if out_fmt == "json":
+        typer.echo(res.model_dump_json())
+    elif out_fmt == "markdown":
+        typer.echo(_render_audit_markdown(res, project.root, t, gate_only=gate_only))
+    elif out_fmt == "github":
+        typer.echo(_render_audit_github(res, project.root))
+    else:
+        if res.issues:
+            mode_tag = " · gate-only" if gate_only else ""
+            tbl = Table(box=box.SIMPLE_HEAD, title=f"문구 교정 · {res.issue_count}/{res.checked_count}건 ({t.value}{mode_tag})", title_justify="left")
+            for col in ("위치", "원문", "수정안", "이유"):
+                tbl.add_column(col)
+            for iss in res.issues:
+                loc = _rel_path(iss.file, project.root) + (f":{iss.line}" if iss.line else "")
+                tbl.add_row(escape(loc), escape(iss.original), f"[green]{escape(iss.suggested)}[/]", escape(iss.reason))
+            con.print(tbl)
+        else:
+            con.print(f"[green]{res.checked_count}건 검수 완료 — 고칠 문구가 없어요.[/]")
+
+        if res.advisories:
+            atbl = Table(box=box.SIMPLE_HEAD, title=f"비즈니스 맥락 UX 추천 · {len(res.advisories)}건", title_justify="left")
+            for col in ("위치", "용어/표현", "추천 방향"):
+                atbl.add_column(col)
+            for adv in res.advisories:
+                loc = _rel_path(adv.file, project.root) + (f":{adv.line}" if adv.line else "")
+                atbl.add_row(escape(loc), f"[yellow]{escape(adv.term)}[/]", f"[cyan]{escape(adv.suggestion)}[/]")
+            con.print(atbl)
+        if res.failed_ids:
+            con.print(f"[yellow]미검수 {len(res.failed_ids)}건 (모델 응답 실패)[/]")
+
+    if fail_on_issue and res.issue_count > 0:
+        raise typer.Exit(1)
 
 
 @app.command("eval")
@@ -772,6 +903,204 @@ def gate_score(
         f"[dim]지연[/]     추론 {infer_ms:.1f}ms · 로드 {load_ms:.0f}ms"
     )
     con.print(Panel(body, title=f"koux gate score · {type_.value} · {tone.value}", title_align="left", box=box.ROUNDED, border_style="#8B5CF6", expand=False))
+
+
+@app.command()
+def doctor(
+    project: Path = typer.Option(Path("."), "--project", help="점검할 프로젝트 경로"),
+    as_json: bool = typer.Option(False, "--json", help="진단 결과를 JSON으로 출력"),
+    model: str | None = typer.Option(None, "--model", "-m", help=MODEL_HELP),
+    backend: str | None = typer.Option(None, "--backend", help=BACKEND_HELP),
+    mlx_adapter: Path | None = typer.Option(None, "--mlx-adapter", help=MLX_ADAPTER_HELP),
+) -> None:
+    """로컬·팀 환경(ONNX 게이트, 추론 백엔드, 팀 서버, .koux.yaml, 코딩 에이전트)을 한 번에 점검한다."""
+    import sys
+
+    import httpx
+
+    from koux.gate_store import inspect_gate_bundle, onnx_runtime_status, resolve_gate_model
+    from koux.install import detect_agents
+
+    settings = load_settings(model, backend=backend, mlx_adapter=mlx_adapter)
+    checks: list[dict[str, object]] = []
+
+    # 1. Runtime
+    py_ver = sys.version.split()[0]
+    checks.append({
+        "name": "runtime",
+        "label": "런타임",
+        "status": "ok",
+        "summary": f"koux {__version__} · Python {py_ver}",
+        "hint": "",
+    })
+
+    # 2. ONNX runtime
+    rt = onnx_runtime_status()
+    if rt["ready"]:
+        rt_summary = f"준비됨 (onnxruntime {rt['packages']['onnxruntime']}, tokenizers {rt['packages']['tokenizers']})"
+        checks.append({"name": "onnx_runtime", "label": "ONNX 런타임", "status": "ok", "summary": rt_summary, "hint": ""})
+    else:
+        missing = [k for k, v in rt["packages"].items() if not v]
+        checks.append({
+            "name": "onnx_runtime",
+            "label": "ONNX 런타임",
+            "status": "warn",
+            "summary": f"미설치 ({', '.join(missing)})",
+            "hint": "pip install 'koux[gate]' 또는 번들 wheel 설치",
+        })
+
+    # 3. Layer 4 Gate Model
+    gate_path, gate_source = resolve_gate_model(settings)
+    gate_ready = False
+    if gate_source == "disabled":
+        checks.append({
+            "name": "gate_model",
+            "label": "Layer 4 게이트",
+            "status": "warn",
+            "summary": "비활성화됨 (KOUX_GATE_ENABLED=false)",
+            "hint": "게이트를 켜려면 KOUX_GATE_ENABLED=true",
+        })
+    elif gate_path is None:
+        checks.append({
+            "name": "gate_model",
+            "label": "Layer 4 게이트",
+            "status": "warn",
+            "summary": "미설정 (Layer 3 규칙만 사용 또는 LLM 직접 호출)",
+            "hint": "koux gate install hf://<owner>/<repo> 또는 내장 wheel 사용",
+        })
+    else:
+        info = inspect_gate_bundle(gate_path)
+        if not info["valid"]:
+            checks.append({
+                "name": "gate_model",
+                "label": "Layer 4 게이트",
+                "status": "error",
+                "summary": f"손상됨 ({gate_source}: {info['error']})",
+                "hint": "koux gate install 로 모델 번들을 다시 설치하세요",
+            })
+        elif gate_source == "bundled" and not rt["ready"]:
+            checks.append({
+                "name": "gate_model",
+                "label": "Layer 4 게이트",
+                "status": "warn",
+                "summary": f"내장 모델 있음 ({info['size_mb']:.1f} MB) · ONNX 런타임 미설치",
+                "hint": "pip install 'koux[gate]'로 런타임을 설치하세요",
+            })
+        else:
+            gate_ready = True
+            checks.append({
+                "name": "gate_model",
+                "label": "Layer 4 게이트",
+                "status": "ok",
+                "summary": f"{gate_source} · {info['format']} ({info['size_mb']:.1f} MB, thr={settings.gate_threshold:.2f})",
+                "hint": "",
+            })
+
+    # 4. Inference backend health
+    llm_ready = False
+    try:
+        adapter = registry.create(settings.backend, settings)
+        ok, msg = asyncio.run(adapter.health())
+        llm_ready = ok
+        target = settings.model if settings.backend == "mlx" else f"{settings.model} @ {settings.base_url}"
+        checks.append({
+            "name": "backend",
+            "label": f"추론 백엔드 ({settings.backend})",
+            "status": "ok" if ok else "warn",
+            "summary": f"{target} — {msg}",
+            "hint": "" if ok else "Ollama/vLLM을 실행하거나 CI에서는 `koux audit --gate-only`를 사용하세요",
+        })
+    except Exception as exc:
+        checks.append({
+            "name": "backend",
+            "label": f"추론 백엔드 ({settings.backend})",
+            "status": "error",
+            "summary": f"초기화 실패: {exc}",
+            "hint": "KOUX_BACKEND 및 백엔드 설정을 확인하세요",
+        })
+
+    # 5. Optional team server
+    if settings.server_url:
+        url = settings.server_url.rstrip("/") + "/health"
+        try:
+            resp = httpx.get(url, timeout=3.0)
+            ok_srv = resp.status_code == 200
+            key_note = "키 설정됨" if settings.client_key else "KOUX_CLIENT_KEY 미설정"
+            checks.append({
+                "name": "team_server",
+                "label": "팀 서버",
+                "status": "ok" if ok_srv else "warn",
+                "summary": f"{settings.server_url} (HTTP {resp.status_code}, {key_note})",
+                "hint": "" if ok_srv else "팀 서버 상태 및 네트워크를 확인하세요",
+            })
+        except Exception as exc:
+            checks.append({
+                "name": "team_server",
+                "label": "팀 서버",
+                "status": "warn",
+                "summary": f"{settings.server_url} 연결 실패 ({type(exc).__name__})",
+                "hint": "KOUX_SERVER_URL 서버가 실행 중인지 확인하세요",
+            })
+
+    # 6. Project config (.koux.yaml)
+    proj_path = project.resolve()
+    cfg_dir = proj_path if proj_path.is_dir() else proj_path.parent
+    proj_cfg = load_project_config(cfg_dir)
+    cfg_file = proj_cfg.root / CONFIG_NAME
+    if cfg_file.is_file():
+        tone_eff = effective_tone(proj_cfg, settings.default_tone)
+        checks.append({
+            "name": "project_config",
+            "label": "프로젝트 설정",
+            "status": "ok",
+            "summary": f"{cfg_file.name} (tone={tone_eff.value}, terms={len(proj_cfg.terms)}, avoid={len(proj_cfg.avoid)}, concepts={len(proj_cfg.concepts)})",
+            "hint": "",
+        })
+    else:
+        checks.append({
+            "name": "project_config",
+            "label": "프로젝트 설정",
+            "status": "warn",
+            "summary": f"{CONFIG_NAME} 없음 (기본 톤 {settings.default_tone.value} 사용)",
+            "hint": "`koux init`으로 저장소 관례를 자동 생성할 수 있어요",
+        })
+
+    # 7. Detected coding agents
+    detected = detect_agents()
+    found_agents = [a.name for a in detected if a.found]
+    checks.append({
+        "name": "agents",
+        "label": "코딩 에이전트",
+        "status": "ok" if found_agents else "warn",
+        "summary": ", ".join(found_agents) if found_agents else "감지된 에이전트 없음",
+        "hint": "" if found_agents else "Claude Code / Codex / Cursor / Gemini CLI 설치 후 `koux install`",
+    })
+
+    has_error = any(c["status"] == "error" for c in checks)
+    payload = {
+        "healthy": not has_error,
+        "ready_for_gate_only": True,
+        "gate_model_active": gate_ready,
+        "ready_for_llm": llm_ready,
+        "checks": checks,
+    }
+    if as_json:
+        typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+        if has_error:
+            raise typer.Exit(1)
+        return
+
+    con = make_console()
+    tbl = Table(box=box.ROUNDED, border_style="#8B5CF6", title="koux doctor", title_justify="left")
+    for col in ("상태", "항목", "진단 내용", "권장 조치"):
+        tbl.add_column(col)
+    badge = {"ok": "[green]✓ OK[/]", "warn": "[yellow]! WARN[/]", "error": "[red]✗ ERR[/]"}
+    for c in checks:
+        st = str(c["status"])
+        tbl.add_row(badge[st], escape(str(c["label"])), escape(str(c["summary"])), escape(str(c["hint"])))
+    con.print(tbl)
+    if has_error:
+        raise typer.Exit(1)
 
 
 @app.command()

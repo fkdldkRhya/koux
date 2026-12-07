@@ -289,3 +289,109 @@ def load_gate(model_path: str | Path, **kwargs) -> CopyGate:
     if is_onnx_gate_path(path):
         return OnnxEncoderGate(path, **kwargs)
     return EncoderGate(path, **kwargs)
+
+
+_BYPASS_MESSAGES: dict[str, str] = {
+    "comp:button_sentence": "버튼 문구에 서술형 어미 사용 — 간결한 명사·동작형으로 수정 권장",
+    "comp:placeholder_ellipsis": "플레이스홀더 끝 말줄임표('...') 제거 권장",
+    "tone:friendly_formal_end": "friendly 톤에 합쇼체 어미 혼용 — 해요체로 통일 권장",
+    "tone:formal_casual_end": "formal 톤에 해요체 어미 혼용 — 합쇼체로 통일 권장",
+    "tone:formal_informal": "formal 톤에 구어·이모지·느낌표 혼용 — 격식 표현으로 수정 권장",
+    "tone:b2b_casual": "b2b 톤에 이모지·과도한 구어 혼용 — 간결한 업무 톤으로 수정 권장",
+}
+
+
+def gate_lint_items(
+    items: Sequence,
+    tone: Tone,
+    *,
+    avoid: dict[str, str] | None = None,
+    concepts: dict[str, str] | None = None,
+    gate: CopyGate | None = None,
+    threshold: float = 0.70,
+    request_id: str | None = None,
+) -> "AuditResult":
+    """LLM 호출 없이 CPU만으로 Layer 3 규칙·금지어·계약 우회·Layer 4 ONNX 게이트 린트를 수행한다."""
+    import uuid
+
+    from koux.naturalness import detect_awkward, detect_ux_advisories
+    from koux.types import AuditIssue, AuditResult, UxAdvice
+
+    avoid_map = avoid or {}
+    issues: list[AuditIssue] = []
+    advisories: list[UxAdvice] = []
+    to_score_idx: list[int] = []
+    reasons_by_idx: dict[int, tuple[str, str]] = {}
+
+    for idx, it in enumerate(items):
+        for adv in detect_ux_advisories(it.text, context=it.context, concepts=concepts):
+            advisories.append(
+                UxAdvice(
+                    id=it.id,
+                    original=it.text,
+                    term=adv.term,
+                    suggestion=adv.suggestion,
+                    reason=adv.reason,
+                    file=it.file,
+                    line=it.line,
+                )
+            )
+
+        l3 = detect_awkward(it.text, it.component_type)
+        avoid_hits = [(bad, good) for bad, good in avoid_map.items() if bad and bad in it.text]
+        bypass = detect_gate_bypass(it.text, it.component_type, tone)
+
+        parts: list[str] = []
+        suggested = ""
+        if avoid_hits:
+            cur = it.text
+            for bad, good in avoid_hits:
+                if good:
+                    cur = cur.replace(bad, good)
+                    parts.append(f"금지어 '{bad}' → '{good}'")
+                else:
+                    parts.append(f"금지어 '{bad}' 사용 지양")
+            if cur != it.text:
+                suggested = cur
+        if l3:
+            for m in l3[:3]:
+                parts.append(f"[{m.kind}] '{m.token}': {m.guidance}")
+        if bypass:
+            parts.append(f"[{bypass}] {_BYPASS_MESSAGES.get(bypass, bypass)}")
+
+        if parts:
+            reasons_by_idx[idx] = (suggested or "(검토 필요)", "; ".join(parts))
+        elif gate is not None:
+            to_score_idx.append(idx)
+
+    if gate is not None and to_score_idx:
+        scores = gate.score_batch([(items[i].text, items[i].component_type.value) for i in to_score_idx])
+        for idx, sc in zip(to_score_idx, scores):
+            if sc >= threshold:
+                reasons_by_idx[idx] = (
+                    "(LLM 검토 권장)",
+                    f"[gate] 어색한 한국어 UX 문구 의심 (확률 {sc:.2f} ≥ {threshold:.2f})",
+                )
+
+    for idx in sorted(reasons_by_idx):
+        it = items[idx]
+        sug, reason = reasons_by_idx[idx]
+        issues.append(
+            AuditIssue(
+                id=it.id,
+                original=it.text,
+                suggested=sug,
+                reason=reason,
+                file=it.file,
+                line=it.line,
+            )
+        )
+
+    return AuditResult(
+        checked_count=len(items),
+        issue_count=len(issues),
+        issues=issues,
+        request_id=request_id or uuid.uuid4().hex[:12],
+        advisories=advisories,
+    )
+
