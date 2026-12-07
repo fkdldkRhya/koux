@@ -242,4 +242,7 @@ _WRITERS = {"claude": _claude, "codex": _codex, "cursor": _cursor, "gemini": _ge
 
 
 def install_agent(name: str, project: Path, scope: Literal["project", "user"], server: str | None) -> list[str]:
-    return _WRITERS[name](Path(project), scope == "user", server)
+    from koux.config import normalize_server_url
+
+    clean_server = normalize_server_url(server) if server else None
+    return _WRITERS[name](Path(project), scope == "user", clean_server)

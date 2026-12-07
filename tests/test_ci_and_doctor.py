@@ -263,3 +263,34 @@ async def test_openai_compat_disables_thinking_for_qwen3_only() -> None:
     await gemma.generate([{"role": "user", "content": "hi"}], temperature=0.0, max_tokens=64)
     await gemma.close()
     assert "reasoning_effort" not in seen_bodies[-1]
+
+
+def test_server_url_normalization_and_doctor_team_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    from koux.config import Settings, normalize_server_url
+
+    assert normalize_server_url("http://172.16.1.23:8000/health") == "http://172.16.1.23:8000"
+    assert normalize_server_url("http://172.16.1.23:8000/mcp/") == "http://172.16.1.23:8000"
+    assert normalize_server_url("http://172.16.1.23:8000/v1/audit") == "http://172.16.1.23:8000"
+    assert Settings(server_url="http://172.16.1.23:8000/health").server_url == "http://172.16.1.23:8000"
+
+    seen: list[tuple[str, str | None]] = []
+
+    def fake_get(url: str, *, headers=None, timeout=3.0):
+        seen.append((url, (headers or {}).get("Authorization")))
+        return httpx.Response(200, json={"status": "ok", "model": "qwen3:4b", "connected": True, "message": "connected"})
+
+    monkeypatch.setenv("KOUX_GATE_ENABLED", "false")
+    monkeypatch.setenv("KOUX_BASE_URL", "http://127.0.0.1:9/v1")
+    monkeypatch.setenv("KOUX_SERVER_URL", "http://172.16.1.23:8000/health")
+    monkeypatch.setenv("KOUX_CLIENT_KEY", "secret-key")
+    monkeypatch.setattr(httpx, "get", fake_get)
+
+    res = runner.invoke(app, ["doctor", "--project", str(tmp_path), "--json"])
+    assert res.exit_code == 0
+    assert seen == [("http://172.16.1.23:8000/health", "Bearer secret-key")]
+    data = json.loads(res.stdout)
+    ts = next(c for c in data["checks"] if c["name"] == "team_server")
+    assert ts["status"] == "ok"
+    assert "qwen3:4b · ready" in ts["summary"]

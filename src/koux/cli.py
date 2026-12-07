@@ -1204,16 +1204,32 @@ def doctor(
     # 5. Optional team server
     if settings.server_url:
         url = settings.server_url.rstrip("/") + "/health"
+        headers = {"Authorization": f"Bearer {settings.client_key}"} if settings.client_key else {}
         try:
-            resp = httpx.get(url, timeout=3.0)
+            resp = httpx.get(url, headers=headers, timeout=3.0)
             ok_srv = resp.status_code == 200
             key_note = "key set" if settings.client_key else "KOUX_CLIENT_KEY unset"
+            extra = ""
+            hint = "" if ok_srv else "Check team server health and network"
+            status = "ok" if ok_srv else "warn"
+            if ok_srv:
+                try:
+                    body = resp.json()
+                except ValueError:
+                    body = {}
+                if isinstance(body, dict) and "model" in body:
+                    remote_ok = bool(body.get("connected", True))
+                    state = "ready" if remote_ok else f"offline ({body.get('message', '')})"
+                    extra = f"{body['model']} · {state}, "
+                    if not remote_ok:
+                        status = "warn"
+                        hint = "Team server is up, but its LLM backend is unreachable"
             checks.append({
                 "name": "team_server",
                 "label": "Team Server",
-                "status": "ok" if ok_srv else "warn",
-                "summary": f"{settings.server_url} (HTTP {resp.status_code}, {key_note})",
-                "hint": "" if ok_srv else "Check team server health and network",
+                "status": status,
+                "summary": f"{settings.server_url} ({extra}HTTP {resp.status_code}, {key_note})",
+                "hint": hint,
             })
         except Exception as exc:
             checks.append({

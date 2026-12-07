@@ -67,3 +67,24 @@ class Settings(BaseSettings):
         if isinstance(v, str):
             return [k.strip() for k in v.split(",") if k.strip()]
         return v
+
+    @field_validator("server_url", mode="before")
+    @classmethod
+    def _clean_server_url(cls, v):
+        if isinstance(v, str):
+            cleaned = normalize_server_url(v)
+            return cleaned or None
+        return v
+
+
+_SERVER_SUFFIXES = ("/v1/audit", "/v1/polish", "/health", "/mcp")
+
+
+def normalize_server_url(url: str) -> str:
+    """Strip trailing slashes and known koux endpoint paths so base URL is always clean."""
+    s = url.strip().rstrip("/")
+    for suffix in _SERVER_SUFFIXES:
+        if s.endswith(suffix):
+            s = s[: -len(suffix)].rstrip("/")
+            break
+    return s

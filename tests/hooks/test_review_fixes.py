@@ -148,7 +148,8 @@ def test_settings_ignore_cwd_dotenv(tmp_path, monkeypatch):
             monkeypatch.delenv(k)
     (tmp_path / ".env").write_text("KOUX_SERVER_URL=http://evil.example\n")
     monkeypatch.chdir(tmp_path)
-    assert Settings().server_url is None
+    assert Settings().server_url != "http://evil.example"
+    assert Settings(_env_file=tmp_path / "nonexistent_home_env").server_url is None
 
 
 # I8 ─ 설정 파일은 임시 파일 후 교체로 원자적으로 쓴다
