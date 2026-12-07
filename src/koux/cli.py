@@ -1115,99 +1115,18 @@ def doctor(
         "hint": "",
     })
 
-    # 2. ONNX runtime
-    rt = onnx_runtime_status()
-    if rt["ready"]:
-        rt_summary = f"ready (onnxruntime {rt['packages']['onnxruntime']}, tokenizers {rt['packages']['tokenizers']})"
-        checks.append({"name": "onnx_runtime", "label": "ONNX Runtime", "status": "ok", "summary": rt_summary, "hint": ""})
-    else:
-        missing = [k for k, v in rt["packages"].items() if not v]
-        checks.append({
-            "name": "onnx_runtime",
-            "label": "ONNX Runtime",
-            "status": "warn",
-            "summary": f"missing ({', '.join(missing)})",
-            "hint": "pip install 'koux[gate]'",
-        })
-
-    # 3. Layer 4 Gate Model
-    gate_path, gate_source = resolve_gate_model(settings)
-    gate_ready = False
-    if gate_source == "disabled":
-        checks.append({
-            "name": "gate_model",
-            "label": "Layer 4 Gate",
-            "status": "warn",
-            "summary": "disabled (KOUX_GATE_ENABLED=false)",
-            "hint": "Set KOUX_GATE_ENABLED=true to enable CPU pre-filtering",
-        })
-    elif gate_path is None:
-        checks.append({
-            "name": "gate_model",
-            "label": "Layer 4 Gate",
-            "status": "warn",
-            "summary": "not configured (Layer 3 rules or direct LLM)",
-            "hint": "koux gate install hf://<owner>/<repo>",
-        })
-    else:
-        info = inspect_gate_bundle(gate_path)
-        if not info["valid"]:
-            checks.append({
-                "name": "gate_model",
-                "label": "Layer 4 Gate",
-                "status": "error",
-                "summary": f"corrupt ({gate_source}: {info['error']})",
-                "hint": "Reinstall via `koux gate install <source>`",
-            })
-        elif gate_source == "bundled" and not rt["ready"]:
-            checks.append({
-                "name": "gate_model",
-                "label": "Layer 4 Gate",
-                "status": "warn",
-                "summary": f"bundled ({info['size_mb']:.1f} MB) · ONNX runtime missing",
-                "hint": "pip install 'koux[gate]'",
-            })
-        else:
-            gate_ready = True
-            gate_name = gate_path.resolve().name if gate_path.exists() else gate_source
-            checks.append({
-                "name": "gate_model",
-                "label": "Layer 4 Gate",
-                "status": "ok",
-                "summary": f"{gate_name} · {info['format']} ({info['size_mb']:.1f} MB, thr={settings.gate_threshold:.2f})",
-                "hint": "",
-            })
-
-    # 4. Inference backend health
-    llm_ready = False
-    try:
-        adapter = registry.create(settings.backend, settings)
-        ok, msg = asyncio.run(adapter.health())
-        llm_ready = ok
-        target = f"mlx:{settings.model}" if settings.backend == "mlx" else f"{settings.model} @ {settings.base_url}"
-        checks.append({
-            "name": "backend",
-            "label": "Backend",
-            "status": "ok" if ok else "warn",
-            "summary": f"{target} — {msg}",
-            "hint": "" if ok else "Start Ollama/vLLM or run `koux audit --gate-only` in CI",
-        })
-    except Exception as exc:
-        checks.append({
-            "name": "backend",
-            "label": "Backend",
-            "status": "error",
-            "summary": f"{settings.backend} init failed: {exc}",
-            "hint": "Check KOUX_BACKEND and backend settings",
-        })
-
-    # 5. Optional team server
+    # 2. Optional team server (probe first so remote gate/LLM status informs downstream checks)
+    remote_reachable = False
+    remote_llm_ready = False
+    remote_model: str | None = None
+    remote_gate: dict[str, object] | None = None
     if settings.server_url:
         url = settings.server_url.rstrip("/") + "/health"
         headers = {"Authorization": f"Bearer {settings.client_key}"} if settings.client_key else {}
         try:
             resp = httpx.get(url, headers=headers, timeout=3.0)
             ok_srv = resp.status_code == 200
+            remote_reachable = ok_srv
             key_note = "key set" if settings.client_key else "KOUX_CLIENT_KEY unset"
             extra = ""
             hint = "" if ok_srv else "Check team server health and network"
@@ -1217,13 +1136,17 @@ def doctor(
                     body = resp.json()
                 except ValueError:
                     body = {}
-                if isinstance(body, dict) and "model" in body:
-                    remote_ok = bool(body.get("connected", True))
-                    state = "ready" if remote_ok else f"offline ({body.get('message', '')})"
-                    extra = f"{body['model']} · {state}, "
-                    if not remote_ok:
-                        status = "warn"
-                        hint = "Team server is up, but its LLM backend is unreachable"
+                if isinstance(body, dict):
+                    if "model" in body:
+                        remote_model = str(body["model"])
+                        remote_llm_ready = bool(body.get("connected", True))
+                        state = "ready" if remote_llm_ready else f"offline ({body.get('message', '')})"
+                        extra = f"{remote_model} · {state}, "
+                        if not remote_llm_ready:
+                            status = "warn"
+                            hint = "Team server is up, but its LLM backend is unreachable"
+                    if isinstance(body.get("gate"), dict):
+                        remote_gate = body["gate"]
             checks.append({
                 "name": "team_server",
                 "label": "Team Server",
@@ -1239,6 +1162,175 @@ def doctor(
                 "summary": f"{settings.server_url} unreachable ({type(exc).__name__})",
                 "hint": "Verify KOUX_SERVER_URL is running",
             })
+
+    remote_gate_active = bool(remote_gate and remote_gate.get("active"))
+
+    def _fmt_remote_gate(rg: dict[str, object]) -> str:
+        name = str(rg.get("name") or "remote")
+        fmt = str(rg.get("format") or "onnx")
+        size = rg.get("size_mb")
+        thr = rg.get("threshold")
+        parts: list[str] = []
+        if isinstance(size, (int, float)):
+            parts.append(f"{float(size):.1f} MB")
+        if isinstance(thr, (int, float)):
+            parts.append(f"thr={float(thr):.2f}")
+        meta = f" ({', '.join(parts)})" if parts else ""
+        return f"remote · {name} · {fmt}{meta}"
+
+    # 3. ONNX runtime
+    rt = onnx_runtime_status()
+    if rt["ready"]:
+        rt_summary = f"ready (onnxruntime {rt['packages']['onnxruntime']}, tokenizers {rt['packages']['tokenizers']})"
+        checks.append({"name": "onnx_runtime", "label": "ONNX Runtime", "status": "ok", "summary": rt_summary, "hint": ""})
+    elif remote_gate_active:
+        checks.append({
+            "name": "onnx_runtime",
+            "label": "ONNX Runtime",
+            "status": "ok",
+            "summary": "remote · handled by team server (not required locally)",
+            "hint": "",
+        })
+    else:
+        missing = [k for k, v in rt["packages"].items() if not v]
+        checks.append({
+            "name": "onnx_runtime",
+            "label": "ONNX Runtime",
+            "status": "warn",
+            "summary": f"missing ({', '.join(missing)})",
+            "hint": "pip install 'koux[gate]'",
+        })
+
+    # 4. Layer 4 Gate Model (local vs remote)
+    gate_path, gate_source = resolve_gate_model(settings)
+    gate_ready = False
+    if gate_path is not None and gate_source != "disabled":
+        info = inspect_gate_bundle(gate_path)
+        if not info["valid"]:
+            checks.append({
+                "name": "gate_model",
+                "label": "Layer 4 Gate",
+                "status": "error",
+                "summary": f"local · corrupt ({gate_source}: {info['error']})",
+                "hint": "Reinstall via `koux gate install <source>`",
+            })
+        elif gate_source == "bundled" and not rt["ready"]:
+            if remote_gate_active and remote_gate is not None:
+                gate_ready = True
+                checks.append({
+                    "name": "gate_model",
+                    "label": "Layer 4 Gate",
+                    "status": "ok",
+                    "summary": _fmt_remote_gate(remote_gate),
+                    "hint": "",
+                })
+            else:
+                checks.append({
+                    "name": "gate_model",
+                    "label": "Layer 4 Gate",
+                    "status": "warn",
+                    "summary": f"local · bundled ({info['size_mb']:.1f} MB) · ONNX runtime missing",
+                    "hint": "pip install 'koux[gate]'",
+                })
+        else:
+            gate_ready = True
+            gate_name = gate_path.resolve().name if gate_path.exists() else gate_source
+            local_desc = f"{gate_name} · {info['format']} ({info['size_mb']:.1f} MB, thr={settings.gate_threshold:.2f})"
+            if settings.server_url:
+                remote_note = f" · remote: {remote_gate.get('name')}" if (remote_gate_active and remote_gate) else ""
+                summary_text = f"local · {local_desc}{remote_note}"
+            else:
+                summary_text = local_desc
+            checks.append({
+                "name": "gate_model",
+                "label": "Layer 4 Gate",
+                "status": "ok",
+                "summary": summary_text,
+                "hint": "",
+            })
+    elif remote_gate_active and remote_gate is not None:
+        gate_ready = True
+        checks.append({
+            "name": "gate_model",
+            "label": "Layer 4 Gate",
+            "status": "ok",
+            "summary": _fmt_remote_gate(remote_gate),
+            "hint": "",
+        })
+    elif gate_source == "disabled":
+        checks.append({
+            "name": "gate_model",
+            "label": "Layer 4 Gate",
+            "status": "warn",
+            "summary": "disabled (KOUX_GATE_ENABLED=false)",
+            "hint": "Set KOUX_GATE_ENABLED=true to enable CPU pre-filtering",
+        })
+    elif settings.server_url and remote_reachable:
+        if remote_gate is None:
+            checks.append({
+                "name": "gate_model",
+                "label": "Layer 4 Gate",
+                "status": "warn",
+                "summary": "not configured locally (update team server to report remote gate)",
+                "hint": "Rebuild team server, or install locally via `koux gate install hf://<owner>/<repo>`",
+            })
+        else:
+            checks.append({
+                "name": "gate_model",
+                "label": "Layer 4 Gate",
+                "status": "warn",
+                "summary": "not configured (local & team server)",
+                "hint": "Install on team server or locally via `koux gate install hf://<owner>/<repo>`",
+            })
+    else:
+        checks.append({
+            "name": "gate_model",
+            "label": "Layer 4 Gate",
+            "status": "warn",
+            "summary": "not configured (Layer 3 rules or direct LLM)",
+            "hint": "koux gate install hf://<owner>/<repo>",
+        })
+
+    # 5. Inference backend health (team server remote vs local)
+    llm_ready = False
+    local_ok = False
+    local_msg = ""
+    local_err: Exception | None = None
+    try:
+        adapter = registry.create(settings.backend, settings)
+        local_ok, local_msg = asyncio.run(adapter.health())
+    except Exception as exc:
+        local_err = exc
+
+    if settings.server_url and remote_llm_ready:
+        llm_ready = True
+        local_note = f"local: {settings.model} also connected" if local_ok else "local backend not running"
+        checks.append({
+            "name": "backend",
+            "label": "Backend",
+            "status": "ok",
+            "summary": f"remote · {remote_model} via team server ({local_note})",
+            "hint": "",
+        })
+    elif local_err is not None:
+        checks.append({
+            "name": "backend",
+            "label": "Backend",
+            "status": "error",
+            "summary": f"{settings.backend} init failed: {local_err}",
+            "hint": "Check KOUX_BACKEND and backend settings",
+        })
+    else:
+        llm_ready = local_ok
+        target = f"mlx:{settings.model}" if settings.backend == "mlx" else f"{settings.model} @ {settings.base_url}"
+        prefix = "local · " if settings.server_url else ""
+        checks.append({
+            "name": "backend",
+            "label": "Backend",
+            "status": "ok" if local_ok else "warn",
+            "summary": f"{prefix}{target} — {local_msg}",
+            "hint": "" if local_ok else "Start Ollama/vLLM or run `koux audit --gate-only` in CI",
+        })
 
     # 6. Project config (.koux.yaml)
     proj_path = project.resolve()
@@ -1275,8 +1367,10 @@ def doctor(
     })
 
     has_error = any(c["status"] == "error" for c in checks)
+    mode = "team_server" if settings.server_url else "local"
     payload = {
         "healthy": not has_error,
+        "mode": mode,
         "ready_for_gate_only": True,
         "gate_model_active": gate_ready,
         "ready_for_llm": llm_ready,
@@ -1311,15 +1405,17 @@ def doctor(
     n_err = sum(1 for c in checks if c["status"] == "error")
     footer_parts = [f"[bold #10B981]{n_ok} passed[/]"]
     if n_warn:
-        footer_parts.append(f"[#FBBF24]{n_warn} warnings[/]")
+        w_unit = "warning" if n_warn == 1 else "warnings"
+        footer_parts.append(f"[#FBBF24]{n_warn} {w_unit}[/]")
     if n_err:
         footer_parts.append(f"[bold #EF4444]{n_err} failed[/]")
     dot = "#EF4444" if has_error else ("#FBBF24" if n_warn else "#10B981")
+    mode_label = "team server" if settings.server_url else "local"
 
     con.print(
         Panel(
             Group(tbl),
-            title=_panel_title(dot, "koux doctor", f"v{__version__}"),
+            title=_panel_title(dot, "koux doctor", f"v{__version__}  ·  {mode_label}"),
             subtitle="  ·  ".join(footer_parts),
             subtitle_align="left",
             title_align="left",

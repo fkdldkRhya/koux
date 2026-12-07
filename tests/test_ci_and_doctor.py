@@ -204,6 +204,7 @@ def test_cli_audit_base_diff_gate_only(tmp_path: Path, monkeypatch: pytest.Monke
 
 def test_cli_doctor_json_and_table(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("KOUX_GATE_ENABLED", "false")
+    monkeypatch.setenv("KOUX_SERVER_URL", "")
     monkeypatch.setenv("KOUX_BASE_URL", "http://127.0.0.1:9/v1")  # unreachable port, should warn (not crash)
     (tmp_path / ".koux.yaml").write_text("tone: friendly\nterms:\n  - 워크스페이스\n", encoding="utf-8")
 
@@ -211,6 +212,7 @@ def test_cli_doctor_json_and_table(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert r_json.exit_code == 0
     data = json.loads(r_json.stdout)
     assert data["healthy"] is True
+    assert data["mode"] == "local"
     assert data["ready_for_gate_only"] is True
     by_name = {c["name"]: c for c in data["checks"]}
     assert by_name["runtime"]["status"] == "ok"
@@ -228,6 +230,7 @@ def test_cli_doctor_flags_corrupt_gate_model(tmp_path: Path, monkeypatch: pytest
     bad_dir.mkdir()
     monkeypatch.setenv("KOUX_GATE_ENABLED", "true")
     monkeypatch.setenv("KOUX_GATE_MODEL", str(bad_dir))
+    monkeypatch.setenv("KOUX_SERVER_URL", "")
     monkeypatch.setenv("KOUX_BASE_URL", "http://127.0.0.1:9/v1")
 
     res = runner.invoke(app, ["doctor", "--project", str(tmp_path), "--json"])
@@ -279,9 +282,27 @@ def test_server_url_normalization_and_doctor_team_server(tmp_path: Path, monkeyp
 
     def fake_get(url: str, *, headers=None, timeout=3.0):
         seen.append((url, (headers or {}).get("Authorization")))
-        return httpx.Response(200, json={"status": "ok", "model": "qwen3:4b", "connected": True, "message": "connected"})
+        return httpx.Response(
+            200,
+            json={
+                "status": "ok",
+                "backend": "openai_compat",
+                "model": "qwen3:4b",
+                "connected": True,
+                "message": "connected",
+                "gate": {
+                    "active": True,
+                    "source": "installed",
+                    "name": "koux-gate-encoder-v6",
+                    "format": "onnx",
+                    "size_mb": 187.3,
+                    "threshold": 0.7,
+                },
+            },
+        )
 
-    monkeypatch.setenv("KOUX_GATE_ENABLED", "false")
+    monkeypatch.setenv("KOUX_HOME", str(tmp_path / "empty_koux_home"))
+    monkeypatch.setenv("KOUX_GATE_ENABLED", "true")
     monkeypatch.setenv("KOUX_BASE_URL", "http://127.0.0.1:9/v1")
     monkeypatch.setenv("KOUX_SERVER_URL", "http://172.16.1.23:8000/health")
     monkeypatch.setenv("KOUX_CLIENT_KEY", "secret-key")
@@ -291,6 +312,13 @@ def test_server_url_normalization_and_doctor_team_server(tmp_path: Path, monkeyp
     assert res.exit_code == 0
     assert seen == [("http://172.16.1.23:8000/health", "Bearer secret-key")]
     data = json.loads(res.stdout)
-    ts = next(c for c in data["checks"] if c["name"] == "team_server")
-    assert ts["status"] == "ok"
-    assert "qwen3:4b · ready" in ts["summary"]
+    assert data["mode"] == "team_server"
+    assert data["gate_model_active"] is True
+    assert data["ready_for_llm"] is True
+    by_name = {c["name"]: c for c in data["checks"]}
+    assert by_name["team_server"]["status"] == "ok"
+    assert "qwen3:4b · ready" in by_name["team_server"]["summary"]
+    assert by_name["gate_model"]["status"] == "ok"
+    assert "remote · koux-gate-encoder-v6 · onnx (187.3 MB, thr=0.70)" == by_name["gate_model"]["summary"]
+    assert by_name["backend"]["status"] == "ok"
+    assert "remote · qwen3:4b" in by_name["backend"]["summary"]

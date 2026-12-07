@@ -55,6 +55,26 @@ def register_http_routes(mcp: FastMCP, engine: Engine, settings: Settings, limit
         result = await engine.audit(body.items, body.tone or settings.default_tone, overrides=body.glossary_overrides, client=client)
         return JSONResponse(result.model_dump())
 
+    def _gate_health_info() -> dict:
+        from koux.gate_store import inspect_gate_bundle, resolve_gate_model
+
+        gate_path, gate_source = resolve_gate_model(settings)
+        if engine.gate is None:
+            return {"active": False, "source": gate_source, "threshold": settings.gate_threshold}
+        if gate_path is not None:
+            info = inspect_gate_bundle(gate_path)
+            if info["valid"]:
+                name = gate_path.resolve().name if gate_path.exists() else gate_path.name
+                return {
+                    "active": True,
+                    "source": gate_source,
+                    "name": name,
+                    "format": info["format"],
+                    "size_mb": round(float(info["size_mb"]), 1),
+                    "threshold": settings.gate_threshold,
+                }
+        return {"active": True, "source": gate_source, "name": "custom", "format": "onnx", "size_mb": None, "threshold": settings.gate_threshold}
+
     cache: dict = {"at": -1e9, "value": (False, "")}
 
     @mcp.custom_route("/health", methods=["GET"])
@@ -68,4 +88,11 @@ def register_http_routes(mcp: FastMCP, engine: Engine, settings: Settings, limit
         if now - cache["at"] > HEALTH_TTL:  # 모델 서버 확인은 10초 캐시
             cache["value"], cache["at"] = await engine.adapter.health(), now
         ok, msg = cache["value"]
-        return JSONResponse({"status": "ok", "model": settings.model, "connected": ok, "message": msg})
+        return JSONResponse({
+            "status": "ok",
+            "backend": settings.backend,
+            "model": settings.model,
+            "connected": ok,
+            "message": msg,
+            "gate": _gate_health_info(),
+        })
