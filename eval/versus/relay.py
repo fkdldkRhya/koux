@@ -20,7 +20,10 @@ from koux.types import ComponentType, CopyItem
 
 MODE, ROOT = sys.argv[1], Path(sys.argv[2])
 GATE = ".private-data/corpus_v2/encoder_v6_onnx"
-REPOS = sorted(p.name for p in ROOT.iterdir() if (p / "items.jsonl").exists())
+import os
+
+ONLY = os.environ.get("VERSUS_ONLY")  # 한 문항 세트만 (예: emma-hard = 길이를 맞춘 음성)
+REPOS = sorted(p.name for p in ROOT.iterdir() if (p / "items.jsonl").exists() and (not ONLY or p.name == ONLY))
 
 
 def project(repo: str):
@@ -71,12 +74,22 @@ if MODE == "dump":
 else:
     answers = {str(a["id"]): {"id": str(a["id"]), "polished": a["polished"], "reason": a.get("reason", "")}
                for a in json.loads(Path(sys.argv[3]).read_text(encoding="utf-8"))["items"]}
-    who, gated = sys.argv[4], (sys.argv[5] if len(sys.argv) > 5 else "gate") == "gate"
+    who, mode = sys.argv[4], (sys.argv[5] if len(sys.argv) > 5 else "gate")  # gate | nogate | team (일반 게이트 + 팀 탐지기)
+    gated = mode != "nogate"
     s = Settings(_env_file=None, verify=False, max_repair=1, log_level="quiet", result_cache_size=0)
     for repo in REPOS:
         cfg = project(repo)
-        eng = Engine(Replay(answers), load_glossary(None), s, gate=load_gate(GATE) if gated else None)
         its = items_of(repo)
+        team = None
+        if mode == "team":  # 컷오프까지의 기록으로 학습. 시험 문항은 학습 음성에서 뺀다
+            from koux import teamgate
+
+            m = json.loads((ROOT / repo / "meta.json").read_text())
+            src, held = Path(m["repo"]), {x["text"] for x in its}
+            team = teamgate.build(src, load_project_config(src), m["rev"],
+                                  current=[t for t, _ in collect_strings(ROOT / repo / "snap", load_project_config(ROOT / repo / "snap")) if t not in held])
+            print("team gate", team.meta if team else None)
+        eng = Engine(Replay(answers), load_glossary(None), s, gate=load_gate(GATE) if gated else None, team_gate=team)
         t0 = time.time()
         outs, _ = asyncio.run(eng.run([CopyItem(id=x["id"], text=x["text"], component_type=ComponentType.AUTO) for x in its],
                                       effective_tone(cfg, s.default_tone), overrides=project_overrides(cfg), use_cache=False, coalesce=False))

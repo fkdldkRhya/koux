@@ -30,21 +30,27 @@ def ci(k: int, n: int) -> str:
     return f"{k}/{n} = {p:.0%} [{max(0, c - h):.0%}–{min(1, c + h):.0%}]"
 
 
+import os
+
+ONLY = os.environ.get("VERSUS_ONLY")
 items = {}
 for d in sorted(ROOT.iterdir()):
-    if (d / "items.jsonl").exists():
+    if (d / "items.jsonl").exists() and (d.name == ONLY if ONLY else not d.name.endswith("-hard")):
         items |= {x["id"]: x for x in map(json.loads, (d / "items.jsonl").open(encoding="utf-8"))}
 
 
 def load(who: str) -> dict[str, str]:
     paste = {"bigmodel": "paste-output.json", "bigmodel-brief": "paste-output-brief.json",
              "gemini": "paste-output-gemini.json", "gemini-brief": "paste-output-gemini-brief.json"}
+    if ONLY and who == "gemini":  # 어려운 세트: 양성 답은 기존 파일, 새 음성 답은 hard-paste-output
+        base = {r["id"]: r["text"] for r in json.loads((ROOT / paste[who]).read_text(encoding="utf-8"))}
+        return base | {r["id"]: r["text"] for r in json.loads((ROOT / "hard-paste-output-gemini.json").read_text(encoding="utf-8"))}
     if who in paste:  # 에이전트로 돌린 큰 모델(붙여 넣기 / 팀 기준 요약 포함)
         f = paste[who]
         return {r["id"]: r["text"] for r in json.loads((ROOT / f).read_text(encoding="utf-8"))}
     out = {}
     for d in sorted(ROOT.iterdir()):
-        if (d / f"out-{who}.json").exists():
+        if (d / f"out-{who}.json").exists() and (d.name == ONLY if ONLY else not d.name.endswith("-hard")):
             out |= {r["id"]: r["out"] for r in json.loads((d / f"out-{who}.json").read_text(encoding="utf-8"))["rows"]}
     return out
 
