@@ -1,32 +1,70 @@
-# koux — 한국어 UX 라이팅 하네스
+<p align="center">
+  <img src="docs/assets/logo.png" alt="koux logo" width="112" height="112" />
+</p>
 
-코딩 에이전트(Claude Code, Codex, Cursor, Gemini CLI, Antigravity)와 개발자가 만드는 화면의 **한국어 UI 문구를 자연스럽고 도메인에 맞게 다듬는 로컬 우선(Local-First) 하네스**입니다.
+<h1 align="center">koux</h1>
 
-> 제품 방향성·아키텍처·데이터 전략은 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)를 단일 기준으로 관리합니다.
+<p align="center">
+  <strong>로컬 우선(Local-First) 한국어 UX 라이팅 하네스</strong><br/>
+  코딩 에이전트(Claude Code · Codex · Cursor · Gemini CLI · Antigravity)와 개발자가 만드는 화면의 한국어 UI 문구를<br/>
+  과교정 없이 자연스럽고 도메인에 맞게 다듬습니다.
+</p>
 
-## 핵심 구성
+<p align="center">
+  <img alt="Python 3.12+" src="https://img.shields.io/badge/python-3.12%2B-3776AB?logo=python&logoColor=white" />
+  <img alt="License Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-8B5CF6" />
+  <img alt="Unseen F1 0.907" src="https://img.shields.io/badge/unseen_F1-0.907-10B981" />
+  <img alt="Holdout Overcorrection 0%" src="https://img.shields.io/badge/holdout_overcorrection-0%25-10B981" />
+  <img alt="Tests 481 passed" src="https://img.shields.io/badge/tests-481_passed-22C55E" />
+</p>
 
-- **추출·컨텍스트 엔진:** JSX/TSX/Vue/Svelte/`ko.json` 등에서 UI 문구, 노출면(`web_ui` / `internal_tool` / `api_doc`), 주변 라벨·섹션 제목, 프로젝트 `product`/`concepts` 맥락을 추출합니다.
-- **결정적 가드 & 2단 출력:** 자리표시자(`{var}`, `${expr}`, 태그) 무손실 보호, AI체 기호(`—`, `「」`, 남발된 `·`), 개발자투 서술어, 동적 조사 버그, 모호한 도메인 용어에 대한 **안전 교정(`polished`) + 비즈니스 맥락 UX 추천(`advice`)**을 제공합니다.
-- **MCP · 코딩 에이전트 훅 · CLI:** `koux audit` 일괄 검수, `koux check` 단건 검수, MCP 서버(`polish_ui_copy`, `audit_ui_copies`, `get_ux_guidelines`), 에이전트 편집 훅·종료 게이트를 지원합니다.
+<p align="center">
+  <a href="docs/USAGE.md"><strong>실전 사용·서빙 가이드 (USAGE)</strong></a> ·
+  <a href="docs/ARCHITECTURE.md">아키텍처 &amp; 벤치마크</a> ·
+  <a href=".koux.yaml.example">설정 템플릿 (.koux.yaml)</a> ·
+  <a href="CHANGELOG.md">변경 이력</a>
+</p>
+
+---
+
+## 파이프라인 개요
+
+<p align="center">
+  <img src="docs/assets/pipeline.svg" alt="koux 5-Layer Hybrid Pipeline" width="100%" />
+</p>
+
+- **추출·컨텍스트 엔진 (Layer 1–2):** TSX/JSX/Vue/Svelte/`ko.json`/OpenAPI에서 UI 문구·컴포넌트·주변 라벨을 추출하고, `{var}`, `${expr}`, 태그를 `⟦0⟧` 자리표시자로 무손실 보호합니다.
+- **결정적 가드 & 경량 ONNX 게이트 (Layer 3–4):** `0% FP` 맞춤법·띄어쓰기·AI체·금지어 규칙과 자체 학습 **`encoder_v6` ONNX INT8 게이트(`186 MB`, `~10ms CPU`, PyTorch 불필요)** 가 자연스러운 문구를 즉시 통과시켜 LLM 비용과 과교정을 차단합니다.
+- **로컬 LLM 2단 출력 & 의미 보존 (Layer 5):** 문제가 의심되는 문구만 로컬·사내 LLM(Apple Silicon **MLX** / **Ollama** / **vLLM**)으로 윤문하며, `do_not_conflate` 13쌍(보관↔삭제 등) 의미 왜곡 차단 + **안전 교정(`polished`) + 비즈니스 맥락 UX 추천(`advice`)** 을 제공합니다.
+
+---
 
 ## 빠른 시작
 
-```bash
-uv tool install .            # koux 명령 설치
-ollama serve &               # 로컬 모델 서버 (OpenAI 호환 엔드포인트)
-ollama pull gemma3:12b       # 기본 로컬 모델 (KOUX_MODEL 또는 --model로 변경 가능)
+> 팀 서버 서빙, 우리 프라이빗 학습 모델 배포, 타 리포지토리 CI 연동 등 전체 단계별 가이드는 **[docs/USAGE.md](docs/USAGE.md)** 를 참고하세요.
 
-koux doctor                  # ONNX 게이트·추론 백엔드·.koux.yaml·코딩 에이전트 원커맨드 진단
-koux check "이 줄을 뺍니다" --type button
-koux audit src/              # 파일·폴더 일괄 검수 + 도메인 UX 추천
-koux audit --diff --advise   # git 변경분 검수 + 비즈니스 맥락 대안 문구 생성
-koux audit --base origin/main --gate-only --format markdown  # LLM 없이 CPU만으로 PR 린트
+```bash
+# 1) 설치 (코어 + 경량 ONNX 런타임)
+uv tool install '.[gate]'
+
+# 2) 프라이빗 ONNX 게이트 설치 (내장 wheel 배포 시 생략 가능)
+HF_TOKEN=hf_xxx koux gate install hf://fkdldkrhya/koux-gate-encoder-v6
+
+# 3) 환경 원커맨드 진단
+koux doctor
+
+# 4) 로컬 검수 (Ollama 또는 Apple Silicon --backend mlx)
+ollama serve & && ollama pull qwen3:4b
+KOUX_MODEL=qwen3:4b koux check "이 줄을 뺍니다" --type button
+KOUX_MODEL=qwen3:4b koux audit src/
+KOUX_MODEL=qwen3:4b koux audit --diff --advise
 ```
+
+---
 
 ## CI / PR 자동 린트 (LLM 없이 CPU 전용)
 
-CI 러너에서 GPU나 로컬 LLM 서버 없이 Layer 3 규칙·프로젝트 금지어·Layer 4 ONNX 게이트만으로 PR 변경분을 1초 내외로 린트할 수 있습니다.
+GPU나 LLM 서버 없이 Layer 3 규칙 · 프로젝트 `avoid` 금지어 · Layer 4 ONNX 게이트만으로 PR 변경분을 1초 내외로 린트합니다.
 
 ```bash
 # GitHub Actions 인라인 어노테이션 + 이슈 발견 시 실패(exit 1)
@@ -36,14 +74,16 @@ koux audit --diff --base origin/main --gate-only --format github --fail-on-issue
 koux audit --diff --base origin/main --gate-only --format markdown
 ```
 
-저장소에 기본 워크플로 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)과 [`.github/workflows/koux-pr-lint.yml`](.github/workflows/koux-pr-lint.yml)이 포함되어 있으며, 프라이빗 ONNX 게이트 저장소를 쓰려면 GitHub Secrets/Variables에 `HF_TOKEN`과 `KOUX_PRIVATE_GATE_REPO`를 설정하면 자동 연동됩니다.
+저장소에 기본 워크플로 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)과 [`.github/workflows/koux-pr-lint.yml`](.github/workflows/koux-pr-lint.yml)이 포함되어 있습니다.
 
-## 에이전트에 연결
+---
+
+## 코딩 에이전트 연결
 
 ```bash
 cd my-frontend
-koux install                 # 설치된 에이전트 감지 후 MCP·훅·규칙 자동 등록
-koux install claude codex    # 특정 에이전트만 등록
+koux init                    # 저장소 문구 관례 자동 분석 → .koux.yaml 생성
+koux install                 # 감지된 에이전트에 MCP·훅·규칙 자동 등록 (.koux.bak 백업)
 koux install --server http://<팀-서버-IP>:8000
 ```
 
@@ -57,71 +97,69 @@ Claude Code는 플러그인으로도 실행할 수 있습니다: `claude --plugi
 | Gemini CLI | `AfterTool` → additionalContext | `AfterAgent` → decision:deny | 문서 기준 |
 | Antigravity | `PostToolUse` | `Stop` → decision:continue | 문서 기준 |
 
-서버가 꺼져 있거나 오류가 나도 에이전트 작업을 막지 않습니다(fail-open).
+서버 장애나 타임아웃 시에도 에이전트 작업을 막지 않습니다(**fail-open**).
 
-## 팀 / 온프레미스 서버
+---
+
+## 팀 / 온프레미스 서버 서빙
+
+**우리 학습 모델(`encoder_v6`)과 LLM을 서버 1대에만 두고**, 팀원 PC에는 `KOUX_CLIENT_KEY`만 배포해 자산을 보호할 수 있습니다. (전체 절차는 [docs/USAGE.md#2-시나리오-a-사내클라우드-서버에-팀-공유-서빙하기-추천](docs/USAGE.md#2-시나리오-a-사내클라우드-서버에-팀-공유-서빙하기-추천) 참고)
 
 ```bash
-# 직접 실행
-KOUX_API_KEYS=키1,키2 KOUX_HOST=0.0.0.0 koux serve
+# 1) 서버에 프라이빗 ONNX 게이트 1회 설치
+docker compose build
+docker compose run --rm -e HF_TOKEN=hf_xxx koux \
+  koux gate install hf://fkdldkrhya/koux-gate-encoder-v6
 
-# Docker Compose 1커맨드 배포 (호스트 Ollama/vLLM 연동 + /health 헬스체크)
-KOUX_API_KEYS=키1,키2 KOUX_MODEL=qwen3:4b docker compose up -d --build
+# 2) 팀 서버 기동 (호스트 Ollama/vLLM 연동 + /health 헬스체크)
+KOUX_API_KEYS=키1,키2 KOUX_MODEL=qwen3:4b docker compose up -d
+curl -fsS http://127.0.0.1:8000/health
 ```
 
 - MCP 엔드포인트: `http://<호스트>:8000/mcp` (`Authorization: Bearer <키>`)
 - 헬스체크: `GET http://<호스트>:8000/health`
-- 훅 연동: `KOUX_SERVER_URL`, `KOUX_CLIENT_KEY` 설정
-- 추론 백엔드 교체: `KOUX_BASE_URL`, `KOUX_MODEL`, `KOUX_API_BASE_KEY`로 로컬 Ollama, 사내 GPU 서버, 연결형 API를 동일 인터페이스로 전환할 수 있습니다.
+
+---
 
 ## 프로젝트 설정 `.koux.yaml`
 
+전체 예시 파일은 [`.koux.yaml.example`](.koux.yaml.example)을 복사해 바로 시작할 수 있습니다.
+
 ```yaml
 tone: b2b                 # friendly(해요체) | b2b(단정체) | formal(합쇼체)
-product: "PCB 제조 MES/ERP 관리 시스템"
+product: "B2B SaaS 협업 워크스페이스"
+terms: ["워크스페이스"]
+avoid:
+  유저: 사용자
 concepts:
-  카드: "구 ERP 사양카드(작업지시서) — 사용자 문구에는 '사양카드' 또는 '작업지시서'로 풀어 쓰기"
-  지점: "로봇이 멈춰 스캔하는 측정 지점"
+  시트: "유료 좌석(멤버 수) — 결제 화면에서는 '멤버 수'로 풀어 쓰기"
 exclude: ["legacy/**"]
 include: ["**/*.mdx"]
-glossary:
-  examples:
-    - {bad: "워크스페이스를 전환합니다", good: "워크스페이스 바꾸기", reason: "팀 용어", component: button}
 ```
 
-의도한 문구는 해당 줄이나 바로 윗줄에 `koux-ignore` 주석을 달아 제외할 수 있습니다.
+의도한 문구는 해당 줄이나 바로 윗줄에 `// koux-ignore` 주석을 달아 제외할 수 있습니다.
 
-## Layer 4 경량 ONNX 게이트 · 모델 내장 배포 · 프라이빗 Hugging Face
+---
 
-PyTorch 없이 `onnxruntime` + `tokenizers`만으로 자연스러운 UI 문구를 사전 필터링해 LLM 호출과 과교정을 크게 줄입니다.
+## Layer 4 ONNX 게이트 · 모델 내장 배포 · Apple Silicon MLX
 
-```bash
-# 로컬 경로·아카이브·프라이빗 Hugging Face 저장소에서 설치
-HF_TOKEN=hf_xxx koux gate install hf://<owner>/<private-repo> --name v6
-koux gate status
-koux gate score "설정을 저장했어요." --type toast
-koux gate remove v6
-```
-
-게이트 모델 탐색 우선순위는 `KOUX_GATE_MODEL` → `~/.koux/models/active` → **패키지 내장(`koux/bundled/gate`)** 순이며, `KOUX_GATE_ENABLED=false`로 명시적으로 끌 수 있습니다.
+게이트 모델 탐색 우선순위는 `KOUX_GATE_MODEL` → `~/.koux/models/active` → **패키지 내장(`koux/bundled/gate`)** 순입니다.
 
 ```bash
 # 1) ONNX INT8 게이트가 내장된 단일 배포 wheel + .tar.gz 빌드
-python scripts/build_bundled_dist.py --gate-dir .private-data/corpus_v2/encoder_v6_onnx
+.venv/bin/python scripts/build_bundled_dist.py --gate-dir .private-data/corpus_v2/encoder_v6_onnx
 
 # 2) 프라이빗 Hugging Face 모델 저장소 업로드 (private=True 강제)
 HF_TOKEN=hf_xxx .private-data/.venv-train/bin/python scripts/publish_hf_private.py \
   --repo-id <owner>/<private-repo> \
   --mlx-adapter .private-data/corpus_v2/rewriter_kanana_8b_v2
-```
 
-Apple Silicon Mac에서는 Ollama 서버 없이 `mlx-lm` 인프로세스 백엔드로 상업용(Apache-2.0) 모델을 바로 실행할 수 있습니다.
-
-```bash
-pip install 'koux[mlx]'
+# 3) Apple Silicon Mac — Ollama 없이 MLX 인프로세스 실행
+pip install 'koux[gate,mlx]'
 koux check "비밀번호가 성공적으로 변경되었습니다!" --type toast --backend mlx
-koux audit src/ --backend mlx --mlx-adapter /path/to/lora_adapter
 ```
+
+---
 
 ## 주요 환경변수
 
@@ -137,13 +175,14 @@ koux audit src/ --backend mlx --mlx-adapter /path/to/lora_adapter
 | `KOUX_GATE_THRESHOLD` | `0.70` | 게이트 확률 임계값 (미만은 LLM 스킵) |
 | `KOUX_API_KEYS` | (없음) | 쉼표로 구분한 팀 서버 인증 키 |
 | `KOUX_SERVER_URL` / `KOUX_CLIENT_KEY` | (없음) | 훅이 연결할 팀/원격 서버 |
-| `KOUX_BATCH_SIZE` / `KOUX_REQUEST_TIMEOUT` | `5` / `60` | 배치 크기, 요청 타임아웃(초) |
 | `KOUX_VERIFY` / `KOUX_VERIFY_MIN_SIMILARITY` | `true` / `0.8` | 과교정 되돌림 검증 설정 |
 | `KOUX_LOG_LEVEL` / `KOUX_LOG_FILE` | `info` / (없음) | 로그 레벨 및 JSONL 기록 |
 
-환경변수는 `~/.koux/.env`에 둘 수 있으며, 작업 중인 저장소의 `.env`는 읽지 않습니다.
+환경변수는 `~/.koux/.env`에 둘 수 있으며, 보안상 작업 중인 저장소의 `.env`는 읽지 않습니다.
 
-## 평가 및 코퍼스 채굴
+---
+
+## 평가 및 개발
 
 ```bash
 koux eval eval/holdout.jsonl --auto --batch 5
@@ -151,4 +190,4 @@ koux eval eval/naturalness.jsonl --batch 5
 ```
 
 - 공식 평가셋은 프롬프트 예시와 겹치지 않는지 `pytest`로 자동 검사합니다 (`eval/holdout.jsonl`, `eval/naturalness.jsonl`).
-- Pre-AI 한국어 UX 코퍼스 채굴 파이프라인은 [eval/corpus/README.md](eval/corpus/README.md)를 참고하세요(채굴 결과는 gitignore된 `.private-data/`에만 저장).
+- 개발 환경 및 기여 가이드는 [CONTRIBUTING.md](CONTRIBUTING.md), 코퍼스 채굴 파이프라인은 [eval/corpus/README.md](eval/corpus/README.md)를 참고하세요.

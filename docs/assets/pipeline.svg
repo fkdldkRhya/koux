@@ -1,0 +1,192 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 580" width="1160" height="580" role="img" aria-label="koux 5-Layer Hybrid Korean UX Writing Pipeline">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0B1120"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="violetGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#2E1065"/>
+      <stop offset="100%" stop-color="#1E1B4B"/>
+    </linearGradient>
+    <linearGradient id="emeraldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#064E3B"/>
+      <stop offset="100%" stop-color="#022C22"/>
+    </linearGradient>
+    <linearGradient id="cyanGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#164E63"/>
+      <stop offset="100%" stop-color="#083344"/>
+    </linearGradient>
+    <pattern id="dotGrid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#1E293B"/>
+    </pattern>
+    <marker id="arrowSlate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748B"/>
+    </marker>
+    <marker id="arrowViolet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#A78BFA"/>
+    </marker>
+    <marker id="arrowEmerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#34D399"/>
+    </marker>
+    <style>
+      .font { font-family: -apple-system, BlinkMacSystemFont, 'Apple SD Gothic Neo', 'Pretendard', 'Noto Sans KR', 'Segoe UI', sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+      .title { font-size: 20px; font-weight: 700; fill: #F8FAFC; }
+      .subtitle { font-size: 12px; font-weight: 500; fill: #94A3B8; }
+      .badge { font-size: 11px; font-weight: 600; }
+      .layerTag { font-size: 10px; font-weight: 700; letter-spacing: 0.6px; }
+      .boxTitle { font-size: 14px; font-weight: 700; fill: #F8FAFC; }
+      .boxSub { font-size: 11.5px; font-weight: 400; fill: #CBD5E1; }
+      .boxMeta { font-size: 10.5px; font-weight: 500; fill: #94A3B8; }
+      .branchLbl { font-size: 11px; font-weight: 700; }
+    </style>
+  </defs>
+
+  <!-- Outer Canvas -->
+  <rect x="0" y="0" width="1160" height="580" rx="20" fill="url(#bgGrad)"/>
+  <rect x="0" y="0" width="1160" height="580" rx="20" fill="url(#dotGrid)" opacity="0.55"/>
+  <rect x="1" y="1" width="1158" height="578" rx="19" fill="none" stroke="#1E293B" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="34" y="42" class="font title">koux · 5-Layer Hybrid Korean UX Writing Pipeline</text>
+  <text x="34" y="62" class="font subtitle">로컬 우선(Local-First) 결정적 가드 + 경량 ONNX INT8 게이트(10ms) + 로컬 LLM 2단 윤문</text>
+
+  <!-- Header Pills -->
+  <g transform="translate(730, 24)">
+    <rect x="0" y="0" width="128" height="26" rx="13" fill="#1E1B4B" stroke="#8B5CF6" stroke-width="1"/>
+    <text x="64" y="17" text-anchor="middle" class="font badge" fill="#DDD6FE">Unseen F1 0.907</text>
+
+    <rect x="138" y="0" width="144" height="26" rx="13" fill="#022C22" stroke="#10B981" stroke-width="1"/>
+    <text x="210" y="17" text-anchor="middle" class="font badge" fill="#A7F3D0">Holdout 과교정 0%</text>
+
+    <rect x="292" y="0" width="104" height="26" rx="13" fill="#1E293B" stroke="#475569" stroke-width="1"/>
+    <text x="344" y="17" text-anchor="middle" class="font badge" fill="#E2E8F0">Apache-2.0</text>
+  </g>
+
+  <line x1="34" y1="78" x2="1126" y2="78" stroke="#1E293B" stroke-width="1"/>
+
+  <!-- ==================== ROW 1: Input -> L1 -> L2 -> L3 -> L4 ==================== -->
+
+  <!-- Box 0: Inputs -->
+  <g transform="translate(34, 102)">
+    <rect width="186" height="122" rx="12" fill="#0F172A" stroke="#334155" stroke-width="1.5"/>
+    <text x="14" y="23" class="mono layerTag" fill="#94A3B8">INPUTS</text>
+    <text x="14" y="46" class="font boxTitle">소스 · 에이전트 · PR</text>
+    <text x="14" y="69" class="font boxSub">• TSX / Vue / Svelte / JSON</text>
+    <text x="14" y="88" class="font boxSub">• MCP · Claude/Codex 훅</text>
+    <text x="14" y="107" class="font boxSub">• GitHub PR Diff (--base)</text>
+  </g>
+
+  <line x1="220" y1="163" x2="246" y2="163" stroke="#64748B" stroke-width="2" marker-end="url(#arrowSlate)"/>
+
+  <!-- Box 1: Layer 1 -->
+  <g transform="translate(250, 102)">
+    <rect width="190" height="122" rx="12" fill="#0F172A" stroke="#334155" stroke-width="1.5"/>
+    <text x="14" y="23" class="mono layerTag" fill="#38BDF8">LAYER 1 · EXTRACT</text>
+    <text x="14" y="46" class="font boxTitle">추출 &amp; 컨텍스트</text>
+    <text x="14" y="69" class="font boxSub">• UI 문구 · 컴포넌트 판별</text>
+    <text x="14" y="88" class="font boxSub">• 주변 라벨 · 섹션 맥락</text>
+    <text x="14" y="107" class="font boxMeta">.koux.yaml (tone · concepts)</text>
+  </g>
+
+  <line x1="440" y1="163" x2="466" y2="163" stroke="#64748B" stroke-width="2" marker-end="url(#arrowSlate)"/>
+
+  <!-- Box 2: Layer 2 -->
+  <g transform="translate(470, 102)">
+    <rect width="182" height="122" rx="12" fill="#0F172A" stroke="#334155" stroke-width="1.5"/>
+    <text x="14" y="23" class="mono layerTag" fill="#38BDF8">LAYER 2 · MASK</text>
+    <text x="14" y="46" class="font boxTitle">무손실 마스킹</text>
+    <text x="14" y="69" class="font boxSub">• {var}, ${expr}, &lt;tag&gt;</text>
+    <text x="14" y="88" class="font boxSub">• → ⟦0⟧, ⟦1⟧ 치환 보호</text>
+    <text x="14" y="107" class="font boxMeta">변수·태그 누락 0건 보장</text>
+  </g>
+
+  <line x1="652" y1="163" x2="678" y2="163" stroke="#64748B" stroke-width="2" marker-end="url(#arrowSlate)"/>
+
+  <!-- Box 3: Layer 3 -->
+  <g transform="translate(682, 102)">
+    <rect width="204" height="122" rx="12" fill="#0F172A" stroke="#475569" stroke-width="1.5"/>
+    <text x="14" y="23" class="mono layerTag" fill="#FBBF24">LAYER 3 · 0% FP RULES</text>
+    <text x="14" y="46" class="font boxTitle">결정적 규칙 · 우회</text>
+    <text x="14" y="69" class="font boxSub">• 맞춤법 · 띄어쓰기 · AI체</text>
+    <text x="14" y="88" class="font boxSub">• 프로젝트 금지어(avoid)</text>
+    <text x="14" y="107" class="font boxSub">• 버튼/톤 계약 위반 우회</text>
+  </g>
+
+  <line x1="886" y1="163" x2="912" y2="163" stroke="#A78BFA" stroke-width="2" marker-end="url(#arrowViolet)"/>
+
+  <!-- Box 4: Layer 4 ONNX Gate (Signature Asset) -->
+  <g transform="translate(916, 96)">
+    <rect width="210" height="134" rx="14" fill="url(#violetGrad)" stroke="#8B5CF6" stroke-width="2"/>
+    <text x="14" y="24" class="mono layerTag" fill="#C4B5FD">LAYER 4 · ONNX GATE</text>
+    <text x="14" y="48" class="font boxTitle">encoder_v6 (INT8)</text>
+    <text x="14" y="71" class="font boxSub">• CPU 추론 ~10ms / 186MB</text>
+    <text x="14" y="90" class="font boxSub">• PyTorch 불필요 (onnxruntime)</text>
+    <text x="14" y="110" class="font boxMeta" fill="#DDD6FE">번들 wheel · Private HF 자산</text>
+  </g>
+
+  <!-- ==================== SEPARATED BRANCHING LANES (ZERO CROSSING) ==================== -->
+
+  <!-- Upper Lane (y=256): Emerald Fast-Skip Branch (score < 0.70) -->
+  <path d="M 970 230 L 970 256 L 220 256 L 220 314" fill="none" stroke="#34D399" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arrowEmerald)"/>
+  <rect x="278" y="244" width="276" height="24" rx="12" fill="#022C22" stroke="#10B981" stroke-width="1"/>
+  <text x="416" y="260" text-anchor="middle" class="font branchLbl" fill="#6EE7B7">score &lt; 0.70 &amp; L3 미적중 → FAST SKIP</text>
+
+  <!-- Lower Lane (y=288): Violet Rewrite Branch (score >= 0.70 or L3 hit) -->
+  <path d="M 1056 230 L 1056 288 L 620 288 L 620 314" fill="none" stroke="#A78BFA" stroke-width="2" marker-end="url(#arrowViolet)"/>
+  <rect x="706" y="276" width="276" height="24" rx="12" fill="#2E1065" stroke="#8B5CF6" stroke-width="1"/>
+  <text x="844" y="292" text-anchor="middle" class="font branchLbl" fill="#DDD6FE">score ≥ 0.70 또는 L3 적중 → LLM 윤문</text>
+
+  <!-- ==================== ROW 2: Fast Skip vs L5 Rewriter + Post-Verify ==================== -->
+
+  <!-- Left Card: FAST SKIP / CI gate-only -->
+  <g transform="translate(34, 322)">
+    <rect width="382" height="122" rx="14" fill="url(#emeraldGrad)" stroke="#10B981" stroke-width="1.5"/>
+    <text x="18" y="25" class="mono layerTag" fill="#6EE7B7">ZERO-LLM PATH · CI / FAST SKIP</text>
+    <text x="18" y="49" class="font boxTitle">자연스러운 문구 즉시 통과 (과교정 차단)</text>
+    <text x="18" y="73" class="font boxSub">• LLM 호출 0회 — 비용·지연 대폭 절감</text>
+    <text x="18" y="93" class="font boxSub">• CI 러너: koux audit --gate-only 로 GPU 없이 1초 PR 린트</text>
+    <text x="18" y="111" class="font boxMeta" fill="#A7F3D0">GitHub Annotations · Markdown 리포트 · --fail-on-issue</text>
+  </g>
+
+  <!-- Center Card: Layer 5 LLM Rewriter -->
+  <g transform="translate(454, 322)">
+    <rect width="330" height="122" rx="14" fill="#131A2D" stroke="#8B5CF6" stroke-width="1.5"/>
+    <text x="18" y="25" class="mono layerTag" fill="#C4B5FD">LAYER 5 · LOCAL LLM REWRITER</text>
+    <text x="18" y="49" class="font boxTitle">로컬·사내 LLM 선택적 교정</text>
+    <text x="18" y="73" class="font boxSub">• Apple Silicon MLX: Qwen3-4B · Kanana-8B (+LoRA)</text>
+    <text x="18" y="93" class="font boxSub">• OpenAI-Compat: Ollama · vLLM · 사내 GPU 서버</text>
+    <text x="18" y="111" class="font boxMeta">JSON 스키마 강제 · 온도 0.0 결정적 응답</text>
+  </g>
+
+  <line x1="784" y1="383" x2="812" y2="383" stroke="#A78BFA" stroke-width="2" marker-end="url(#arrowViolet)"/>
+
+  <!-- Right Card: Post-Verify & Safety Guards -->
+  <g transform="translate(816, 322)">
+    <rect width="310" height="122" rx="14" fill="#131A2D" stroke="#6366F1" stroke-width="1.5"/>
+    <text x="18" y="25" class="mono layerTag" fill="#A5B4FC">POST-VERIFY · SAFETY GUARDS</text>
+    <text x="18" y="49" class="font boxTitle">사후 검증 &amp; 의미 보존</text>
+    <text x="18" y="73" class="font boxSub">• ⟦0⟧ 자리표시자 무손실 복원 검증</text>
+    <text x="18" y="93" class="font boxSub">• do_not_conflate 13쌍(보관↔삭제 등) 차단</text>
+    <text x="18" y="111" class="font boxSub">• 취향 과교정 자동 되돌림(Verify)</text>
+  </g>
+
+  <!-- Connectors to Output Bar -->
+  <line x1="225" y1="444" x2="225" y2="474" stroke="#34D399" stroke-width="2" marker-end="url(#arrowEmerald)"/>
+  <line x1="971" y1="444" x2="971" y2="474" stroke="#A78BFA" stroke-width="2" marker-end="url(#arrowViolet)"/>
+
+  <!-- ==================== ROW 3: 2-Tier Output Bar ==================== -->
+  <g transform="translate(34, 480)">
+    <rect width="1092" height="72" rx="14" fill="#0F172A" stroke="#334155" stroke-width="1.5"/>
+
+    <!-- Output 1: Polished -->
+    <rect x="16" y="14" width="490" height="44" rx="10" fill="#022C22" stroke="#10B981" stroke-width="1"/>
+    <text x="32" y="33" class="font badge" fill="#6EE7B7">1단 출력 · 안전 교정 (polished)</text>
+    <text x="32" y="50" class="font boxMeta" fill="#D1FAE5">어색한 표현·번역투·맞춤법만 최소 수정 · 의미/변수 100% 보존</text>
+
+    <!-- Output 2: Advice -->
+    <rect x="522" y="14" width="554" height="44" rx="10" fill="url(#cyanGrad)" stroke="#06B6D4" stroke-width="1"/>
+    <text x="538" y="33" class="font badge" fill="#67E8F9">2단 출력 · 비즈니스 UX 추천 (advice)</text>
+    <text x="538" y="50" class="font boxMeta" fill="#CFFAFE">모호한 도메인 용어(concepts) 감지 시 비즈니스 맥락 기반 대안 문구 제안</text>
+  </g>
+</svg>

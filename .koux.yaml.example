@@ -1,0 +1,40 @@
+# .koux.yaml — 프로젝트별 한국어 UX 라이팅 설정
+# 이 파일을 프로젝트 루트에 `.koux.yaml`로 복사하거나 `koux init`으로 자동 생성하세요.
+
+# 기본 말투: friendly(친근한 해요체) | b2b(단정한 SaaS체) | formal(정중한 합쇼체)
+tone: friendly
+
+# 제품·도메인 한 줄 요약 (LLM이 맥락에 맞게 문구·UX 추천을 판단할 때 참고)
+product: "B2B SaaS 협업 워크스페이스"
+
+# 절대 다른 말로 바꾸지 말아야 할 브랜드·도메인 고유 용어
+terms:
+  - 워크스페이스
+  - 대시보드
+
+# 프로젝트 금지어 → 표준 대체어 (Layer 3에서 결정적으로 감지)
+avoid:
+  유저: 사용자
+  어드민: 관리자
+
+# 모호한 사내/도메인 용어 → 실제 비즈니스 의미 및 권장 UX 표기 (2단 UX 추천용)
+concepts:
+  워크스페이스: "팀 단위 작업 공간 — 초대·권한 안내에서 '조직'과 혼용하지 않기"
+  시트: "유료 좌석(멤버 수) — 결제 화면에서는 '멤버 수' 또는 '유료 좌석'으로 풀어 쓰기"
+
+# 검수 포함/제외 경로 (glob 패턴)
+exclude:
+  - "legacy/**"
+  - "generated/**"
+include:
+  - "**/*.mdx"
+
+# 프로젝트 전용 예시 / 추가 금지 혼동 쌍 (glossary_default.yaml에 병합됨)
+glossary:
+  do_not_conflate:
+    - ["아카이브", "삭제"]
+  examples:
+    - bad: "워크스페이스를 전환합니다"
+      good: "워크스페이스 바꾸기"
+      reason: "버튼은 서술어 대신 짧은 동작명"
+      component: button
