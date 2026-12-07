@@ -14,6 +14,7 @@ import tomlkit
 AgentName = Literal["claude", "codex", "cursor", "gemini", "antigravity"]
 ALL_AGENTS: list[str] = ["claude", "codex", "cursor", "gemini", "antigravity"]
 VERIFIED = {"claude", "codex"}
+SESSION_SOURCES = "startup|resume|clear|compact"  # 압축 뒤에도 다시 준다: 긴 세션에서 팀 기준이 사라지지 않게
 START, END = "<!-- koux:start -->", "<!-- koux:end -->"
 
 
@@ -134,6 +135,7 @@ def _claude(base: Path, user: bool, server: str | None) -> list[str]:
     hooks = s.setdefault("hooks", {})
     hooks["PostToolUse"] = _merge_hook_groups(hooks.get("PostToolUse"), {"matcher": "Edit|Write|MultiEdit", "hooks": [{**_cmd("claude", "post-edit"), "timeout": 10}]})
     hooks["Stop"] = _merge_hook_groups(hooks.get("Stop"), {"hooks": [{**_cmd("claude", "stop"), "timeout": 90}]})
+    hooks["SessionStart"] = _merge_hook_groups(hooks.get("SessionStart"), {"matcher": SESSION_SOURCES, "hooks": [{**_cmd("claude", "session-start"), "timeout": 10}]})
     _write_json(settings, s)
     mcp_path = Path.home() / ".claude.json" if user else base / ".mcp.json"
     m = _read_json(mcp_path)
@@ -166,6 +168,7 @@ def _codex(base: Path, user: bool, server: str | None) -> list[str]:
     hooks = h.setdefault("hooks", {})
     hooks["PostToolUse"] = _merge_hook_groups(hooks.get("PostToolUse"), {"matcher": "apply_patch|Edit|Write", "hooks": [{**_cmd("codex", "post-edit"), "timeout": 10}]})
     hooks["Stop"] = _merge_hook_groups(hooks.get("Stop"), {"hooks": [{**_cmd("codex", "stop"), "timeout": 90}]})
+    hooks["SessionStart"] = _merge_hook_groups(hooks.get("SessionStart"), {"matcher": SESSION_SOURCES, "hooks": [{**_cmd("codex", "session-start"), "timeout": 10}]})
     _write_json(hp, h)
     rules = Path.home() / ".codex" / "AGENTS.md" if user else base / "AGENTS.md"
     _write_rules(rules)

@@ -80,6 +80,9 @@ class CodexAdapter:
     def feedback_output(self, message: str) -> tuple[str, int]:
         return json.dumps({"decision": "block", "reason": message}, ensure_ascii=False), 0
 
+    def session_output(self, message: str) -> tuple[str, int]:
+        return json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": message}}, ensure_ascii=False), 0
+
     def stop_output(self, decision: StopDecision) -> tuple[str, int]:
         if decision.block:
             return json.dumps({"decision": "block", "reason": decision.message}, ensure_ascii=False), 0

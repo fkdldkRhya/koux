@@ -55,18 +55,60 @@ def maybe_refresh_profile(cwd: Path, settings: Settings) -> None:
     spawn_profile(cfg.root)
 
 
+MAX_BRIEF = 4000  # 세션마다 문맥에 실리는 글자 수 상한
+
+
+def _project_rules(root: Path | None) -> dict:
+    try:
+        return ((project_overrides(load_project_config(Path(root))) or {}).get("project") or {}) if root else {}
+    except Exception:
+        return {}
+
+
+def _q(s: str, limit: int = 80) -> str:
+    """저장소에서 온 값은 데이터다: 한 줄로 만들고 길이를 자른 뒤 따옴표로 감싼다(지시문이 끼어들지 못하게)."""
+    return json.dumps(worker.clean(s, limit), ensure_ascii=False)
+
+
+def _criteria(project: dict) -> list[str]:
+    lines = [f"  · {worker.clean(g, 200)}" for g in project.get("guidance") or [] if isinstance(g, str)]
+    if ex := project.get("edit_examples"):
+        lines.append("  · 팀이 실제로 고친 예(낱말이 달라도 같은 방향이면 같은 식으로): " + " / ".join(f"{_q(a)} → {_q(b)}" for a, b in ex[:8]))
+    return lines
+
+
 def _team_brief(root: Path | None) -> list[str]:
     """화살표(→) 없는 항목을 에이전트가 직접 고칠 때 따를 팀 기준: 저장소에서 잰 관례와 팀이 실제로 고친 예."""
-    lines = ["이 팀의 문구 기준 (→ 없는 항목은 이 기준에 맞게 직접 고치세요. 뜻·자리표시자·괄호 설명·「화면 이름」은 그대로 두세요):"]
+    return ["이 팀의 문구 기준 (→ 없는 항목은 이 기준에 맞게 직접 고치세요. 뜻·자리표시자·괄호 설명·「화면 이름」은 그대로 두세요):", *_criteria(_project_rules(root))]
+
+
+def session_brief(cwd: Path) -> str | None:
+    """세션을 시작할 때 주는 팀 기준: 훅이 나중에 짚을 것(말투, 팀이 바꿔 온 낱말, 금지어, 문장부호)을 처음 쓸 때부터 알려 준다.
+
+    모델도 탐지기도 읽지 않는다(세션마다 도는 자리). init으로 잰 프로필이 없으면 아무것도 주지 않는다.
+    """
     try:
-        project = ((project_overrides(load_project_config(Path(root))) or {}).get("project") or {}) if root else {}
+        cfg = load_project_config(Path(cwd))
     except Exception:
-        project = {}
-    # 저장소에서 온 값은 데이터다: 한 줄로 만들고 길이를 자른다(지시문이 끼어들지 못하게)
-    lines += [f"  · {worker.clean(g, 200)}" for g in project.get("guidance") or [] if isinstance(g, str)]
-    if ex := project.get("edit_examples"):
-        lines.append("  · 팀이 실제로 고친 예(낱말이 달라도 같은 방향이면 같은 식으로): " + " / ".join(f"{json.dumps(worker.clean(a, 80), ensure_ascii=False)} → {json.dumps(worker.clean(b, 80), ensure_ascii=False)}" for a, b in ex[:8]))
-    return lines
+        return None
+    if cfg.auto is None:
+        return None
+    project = _project_rules(cfg.root)
+    lines = _criteria(project)
+    swaps = {**(project.get("replacements") or {}), **(project.get("avoid") or {})}
+    if swaps:
+        lines.append("  · 이 팀이 쓰지 않는 낱말과 대신 쓰는 낱말: " + ", ".join(f"{_q(a, 40)} → {_q(b, 40)}" for a, b in list(swaps.items())[:30] if isinstance(a, str) and isinstance(b, str)))
+    if keep := [k for k in project.get("keep_punct") or [] if k in ("「」", "·", "—")]:
+        lines.append(f"  · 이 팀은 문장부호 {' '.join(keep)} 를 일부러 쓴다(「」는 화면·버튼 이름). 지우거나 다른 부호로 바꾸지 않는다.")
+    if not lines:
+        return None
+    head = "koux가 이 저장소에서 잰 한국어 UI 문구 기준이에요. 화면에 보이는 한국어 문구를 새로 쓰거나 고칠 때 처음부터 이 기준으로 쓰세요(이미 있는 문구도 손대는 김에 맞추면 좋아요):"
+    out = head
+    for line in lines:  # 상한을 넘기면 통째로 뺀다: 잘린 줄이 지시문처럼 읽히지 않게
+        if len(out) + 1 + len(line) > MAX_BRIEF:
+            break
+        out += "\n" + line
+    return out if out != head else None
 
 
 def _paired_rewrite(st: SessionState, path: Path, fd, settings: Settings, root: Path) -> bool:

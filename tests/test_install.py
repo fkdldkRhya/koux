@@ -106,3 +106,24 @@ def test_install_antigravity_server_url(tmp_path):
     install_agent("antigravity", tmp_path, "project", "http://mini:8000")
     m = json.loads((tmp_path / ".agents/mcp_config.json").read_text())["mcpServers"]["koux"]
     assert m["serverUrl"] == "http://mini:8000/mcp"
+
+
+def test_install_registers_session_start_for_verified_agents(tmp_path):
+    """세션 시작(압축·재개 포함) 때 팀 기준을 주는 훅: 규격을 확인한 Claude와 Codex만."""
+    install_agent("claude", tmp_path, "project", None)
+    install_agent("claude", tmp_path, "project", None)
+    install_agent("codex", tmp_path, "project", None)
+    for path, agent in ((".claude/settings.json", "claude"), (".codex/hooks.json", "codex")):
+        groups = json.loads((tmp_path / path).read_text())["hooks"]["SessionStart"]
+        assert [h["command"] for g in groups for h in g["hooks"]] == [f"koux hook {agent} session-start"]
+        assert "compact" in groups[0]["matcher"]
+
+
+def test_rules_do_not_contradict_team_conventions():
+    """고정 규칙이 팀이 일부러 쓰는 표기(「화면 이름」, 가운뎃점)를 금지하면 세션 시작 때 주는 팀 기준과 충돌한다."""
+    from koux.install import _rules_text
+
+    rules = _rules_text()
+    ban = next(line for line in rules.splitlines() if "직역투" in line)
+    assert "「」" not in ban and "·" not in ban
+    assert "저장소 기준" in rules

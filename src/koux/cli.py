@@ -912,7 +912,7 @@ def serve(
 @app.command()
 def hook(
     agent: str = typer.Argument(..., help="claude | codex | cursor | gemini"),
-    event: str = typer.Argument(..., help="post-edit | stop | after-edit | post-tool"),
+    event: str = typer.Argument(..., help="post-edit | stop | after-edit | post-tool | session-start"),
 ) -> None:
     """Coding-agent hook entrypoint (stdin JSON -> stdout; never blocks on error)."""
     import sys
@@ -934,6 +934,9 @@ def hook(
         out, code = adapter.pass_output()
         if event == "stop":
             out, code = adapter.stop_output(core.handle_stop(adapter.parse_stop(payload), settings))
+        elif event == "session-start":
+            if hasattr(adapter, "session_output") and (brief := core.session_brief(Path(payload.get("cwd") or "."))):
+                out, code = adapter.session_output(brief)
         elif event == "post-tool" and hasattr(adapter, "deliver"):
             out, code = adapter.deliver(payload, settings)
         elif event in ("post-edit", "after-edit"):
