@@ -536,6 +536,22 @@ class Engine:
                     data["coalesced"] = batch_size
                 tr.steps.append(StepRecord(s.name, s.ms, data))
 
+    @staticmethod
+    def _apply_team_replacements(todo: list["_Work"], rules: dict[str, str], trace: Trace) -> list["_Work"]:
+        """팀이 기록에서 반복해 바꿔 온 낱말은 모델 없이 바로 바꾼다."""
+        from koux.history import apply_replacements
+
+        rest: list[_Work] = []
+        with trace.step("team_rules") as d:
+            for w in todo:
+                fixed = apply_replacements(w.masked, rules)
+                if fixed != w.masked:
+                    w.finish(fixed, True, "팀이 이전 커밋에서 반복해 바꿔 온 표현이에요.", None)
+                else:
+                    rest.append(w)
+            d.update(applied=len(todo) - len(rest))
+        return rest
+
     def _apply_gate(
         self, todo: list["_Work"], tone: Tone, glossary: Glossary, trace: Trace, threshold: float
     ) -> list["_Work"]:
@@ -543,6 +559,9 @@ class Engine:
         if self.gate is None or not todo:
             return todo
         avoid = glossary.project.avoid if glossary.project else {}
+        team_style = glossary.project.speech_style if glossary.project else None
+        from koux.profile import speech_style
+
         routed: list[_Work] = []
         to_score: list[_Work] = []
         l3_hits = 0
@@ -558,6 +577,9 @@ class Engine:
                     avoid_hits += 1
                 elif detect_gate_bypass(w.item.text, w.item.component_type, tone):
                     routed.append(w)
+                    contract_hits += 1
+                elif team_style and speech_style(w.item.text) not in (None, team_style):
+                    routed.append(w)  # 저장소 말투와 어긋난 문구: 게이트는 팀 관례를 모른다
                     contract_hits += 1
                 else:
                     to_score.append(w)
@@ -639,6 +661,8 @@ class Engine:
                 d.update(hits=len(cached_ids), misses=len(misses))
             todo = misses
 
+        if todo and glossary.project and glossary.project.replacements:
+            todo = self._apply_team_replacements(todo, glossary.project.replacements, trace)
         if self.gate is not None and todo:
             todo = self._apply_gate(todo, tone, glossary, trace, eff_thr)
         bs = max(1, self.settings.batch_size)

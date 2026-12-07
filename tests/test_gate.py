@@ -420,3 +420,23 @@ def test_gate_store_install_from_private_hf_repo(tmp_path, settings, respx_mock,
 
 
 
+
+
+async def test_speech_style_mismatch_bypasses_gate(settings, glossary):
+    """게이트는 일반 결함만 안다: 합쇼체 저장소의 해요체 문구(팀 관례 위반)는 점수가 낮아도 리라이터로 보낸다."""
+    import json
+
+    from fakes import FakeAdapter, request_items
+    from koux.engine import Engine
+    from koux.types import CopyItem, Tone
+
+    def fn(messages):
+        return json.dumps({"items": [{"id": i["id"], "polished": i["text"].replace("했어요", "했습니다"), "reason": "r"} for i in request_items(messages)]}, ensure_ascii=False)
+
+    settings.verify = False
+    eng = Engine(FakeAdapter(fn), glossary, settings, gate=FakeGate({}))
+    over = {"project": {"speech_style": "hapsho"}}
+    outs, _ = await eng.run([CopyItem(id="1", text="취소에 실패했어요."), CopyItem(id="2", text="저장에 실패했습니다.")], Tone.B2B, overrides=over)
+    assert outs[0].polished == "취소에 실패했습니다." and not outs[1].changed
+    sent = json.dumps(eng.adapter.calls, ensure_ascii=False)
+    assert "취소에 실패했어요" in sent and "저장에 실패했습니다" not in sent

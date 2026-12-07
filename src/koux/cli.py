@@ -1069,6 +1069,11 @@ def _print_profile(con, prof: dict, root: Path) -> None:
     )
     if product := prof.get("product"):
         con.print(f"[dim]Domain summary:[/] [#38BDF8]{escape(product)}[/]")
+    repl = prof.get("replacements") or {}
+    if repl:
+        con.print("[dim]Team replacements (from git history, applied without the model):[/] "
+                  + ", ".join(f"{escape(u)} → {escape(v)}" for u, v in list(repl.items())[:12]) + (" …" if len(repl) > 12 else ""))
+        con.print("[dim]To drop one, list the left-hand word under `ignore_terms:` in .koux.yaml.[/]")
     terms = prof.get("term_candidates") or []
     if terms:
         con.print("[dim]Term candidates (suggestions):[/] " + ", ".join(f"{escape(c['term'])} ({c['files']}f·{c['count']}x)" for c in terms))

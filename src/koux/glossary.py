@@ -36,6 +36,8 @@ class ProjectRules(BaseModel):
     concepts: dict[str, str] = {}  # 도메인 용어 → 실제 비즈니스 의미·권장 UX 표기
     guidance: list[str] = []  # 관례 지시문 (따라갈 정도만큼)
     samples: list[str] = []  # 이 프로젝트의 기존 문구 예
+    replacements: dict[str, str] = {}  # 팀이 기록에서 반복해 바꿔 온 낱말 → 대신 쓰는 낱말 (모델 없이 적용)
+    speech_style: str | None = None  # 저장소의 말투("hapsho"|"haeyo"): 어긋난 문구는 게이트를 건너뛰어 리라이터로
 
 
 class Glossary(BaseModel):

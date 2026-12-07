@@ -8,7 +8,7 @@ from koux.projectcfg import AUTO_MARKER, load_project_config, write_auto_block
 UPPER = "# 우리 서비스 설정\ntone: b2b  # 직접 정함\nterms: [레이저 커팅]\n"
 PROF = {"generated": "2026-12-05", "strings": 40, "quality": 0.9,
         "tone": {"value": "friendly", "consistency": 0.9, "follow": 0.81},
-        "endings": {"question": {"value": "soft", "share": 0.89, "n": 27}}, "term_candidates": [{"term": "크레딧", "count": 9, "files": 4}]}
+        "endings": {"question": {"value": "soft", "share": 0.89, "n": 27}}, "replacements": {"넣으세요": "입력하세요"}, "term_candidates": [{"term": "크레딧", "count": 9, "files": 4}]}
 
 
 def test_write_auto_block_preserves_upper(tmp_path):
@@ -44,7 +44,7 @@ def fake_profile(monkeypatch, prof=PROF):
 def test_init_writes_and_profile_does_not(tmp_path, monkeypatch, settings):
     fake_profile(monkeypatch)
     r = CliRunner().invoke(cli.app, ["profile", str(tmp_path)])
-    assert r.exit_code == 0 and "크레딧" in r.output and "~할까요?" in r.output and not (tmp_path / ".koux.yaml").exists()
+    assert r.exit_code == 0 and "크레딧" in r.output and "~할까요?" in r.output and "넣으세요 → 입력하세요" in r.output and not (tmp_path / ".koux.yaml").exists()
     r = CliRunner().invoke(cli.app, ["init", str(tmp_path)])
     assert r.exit_code == 0 and load_project_config(tmp_path).auto["tone"]["follow"] == 0.81
 

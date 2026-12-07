@@ -86,6 +86,9 @@ def _ending_guidance(a: dict) -> list[str]:
     return out
 
 
+_TONE_STYLE = {"b2b": "hapsho", "formal": "hapsho", "friendly": "haeyo"}
+
+
 def project_overrides(cfg: ProjectConfig) -> dict | None:
     """엔진에 넘길 overrides: 위쪽 glossary 덮어쓰기 + {"project": 용어·금지어·관례}."""
     a = cfg.auto or {}
@@ -127,8 +130,16 @@ def project_overrides(cfg: ProjectConfig) -> dict | None:
     for k, v in cfg.concepts.items():
         if isinstance(k, str) and isinstance(v, str) and k.strip() and v.strip() and k.strip() not in ignore:
             concepts[k.strip()[:MAX_TERM_LEN]] = v.strip()[:160]
+    # 팀이 반복해 바꿔 온 낱말: 사람이 avoid에 직접 적은 것과 ignore_terms는 건드리지 않는다
+    repl = {u: v for u, v in (a.get("replacements") or {}).items()
+            if isinstance(u, str) and isinstance(v, str) and u not in ignore and u not in cfg.avoid}
+    style = None
+    if axis and not cfg.tone and (axis.get("follow") or 0) >= FOLLOW_STRONG:
+        style = _TONE_STYLE.get(axis["value"])
     project = {k: v for k, v in {
         "product": product,
+        "replacements": dict(list(repl.items())[:40]),
+        "speech_style": style,
         "terms": terms[:MAX_TERMS],
         "avoid": dict(list(cfg.avoid.items())[:MAX_TERMS]),
         "concepts": dict(list(concepts.items())[:MAX_TERMS]),
