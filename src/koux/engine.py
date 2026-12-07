@@ -318,12 +318,14 @@ class Engine:
         settings: Settings,
         recorder: RecorderLike | None = None,
         gate: CopyGate | None = None,
+        team_gate=None,
     ) -> None:
         self.adapter = adapter
         self.glossary = glossary
         self.settings = settings
         self.recorder = recorder
         self.gate = gate
+        self.team_gate = team_gate  # 이 저장소 기록으로 학습한 탐지기(없을 수 있음)
         eff_conc = 1 if getattr(adapter, "serial", False) else max(1, settings.max_concurrency)
         self._sem = asyncio.Semaphore(eff_conc)
         self._cache_max = max(0, int(getattr(settings, "result_cache_size", 0) or 0))
@@ -583,6 +585,16 @@ class Engine:
                     contract_hits += 1
                 else:
                     to_score.append(w)
+            team_hits = 0
+            if self.team_gate is not None and to_score:  # 팀이 과거에 고쳐 온 종류의 문구: 일반 게이트 점수와 무관하게 통과
+                keep: list[_Work] = []
+                for w, sc in zip(to_score, self.team_gate.score([w.item.text for w in to_score])):
+                    if sc >= self.settings.team_gate_threshold:
+                        routed.append(w)
+                        team_hits += 1
+                    else:
+                        keep.append(w)
+                to_score = keep
             gate_hits = 0
             skipped = 0
             scores_by_id: dict[str, float] = {}
@@ -604,6 +616,7 @@ class Engine:
                 avoid_hits=avoid_hits,
                 contract_hits=contract_hits,
                 gate_hits=gate_hits,
+                team_hits=team_hits,
                 skipped=skipped,
                 to_model=len(routed),
                 threshold=threshold,

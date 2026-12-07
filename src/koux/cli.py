@@ -68,7 +68,12 @@ def build_engine(settings: Settings, project: ProjectConfig | None = None, *, qu
             from koux.gate import load_gate
 
             gate = load_gate(gate_path)
-    return Engine(adapter, glossary, settings, recorder, gate=gate)
+    team_gate = None
+    if project is not None:
+        from koux.teamgate import TeamGate, gate_path
+
+        team_gate = TeamGate.load(gate_path(settings.home, project.root))
+    return Engine(adapter, glossary, settings, recorder, gate=gate, team_gate=team_gate)
 
 
 MODEL_HELP = "Model tag or HF repo (default: KOUX_MODEL; MLX default: Kanana-1.5-8B-4bit)"
@@ -1074,6 +1079,8 @@ def _print_profile(con, prof: dict, root: Path) -> None:
         con.print("[dim]Team replacements (git history):[/] "
                   + ", ".join(f"{escape(u)} → {escape(v)}" for u, v in list(repl.items())[:12]) + (" …" if len(repl) > 12 else ""))
         con.print("[dim]To drop one, list the left-hand word under `ignore_terms:` in .koux.yaml.[/]")
+    if tg := prof.get("team_gate"):
+        con.print(f"[dim]Team detector:[/] trained on {tg['positives']} strings this team edited vs {tg['negatives']} it kept (stored locally)")
     terms = prof.get("term_candidates") or []
     if terms:
         con.print("[dim]Term candidates (suggestions):[/] " + ", ".join(f"{escape(c['term'])} ({c['files']}f·{c['count']}x)" for c in terms))

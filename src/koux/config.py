@@ -42,6 +42,7 @@ class Settings(BaseSettings):
     gate_enabled: bool = True  # False(KOUX_GATE_ENABLED=false)면 내장·설치된 게이트를 건너뛰고 LLM 직접 호출
     gate_model: Path | None = None  # 설정 시 Layer 4 인코더 게이트로 LLM 호출 전 사전 필터링
     gate_threshold: float = 0.70  # 게이트 확률 임계값 (Layer 3·금지어 미적중 시 이 값 이상만 LLM 호출)
+    team_gate_threshold: float = 0.7  # 팀 탐지기 점수가 이 값 이상이면 일반 게이트를 건너뛴다 (실측: 양성 39% · 음성 3%)
     result_cache_size: int = 512  # 동일 문구·설정 조합 결과의 인메모리 LRU 캐시 크기 (0이면 비활성)
     include_reason: bool = True  # False(KOUX_INCLUDE_REASON=false)면 수정 이유(reason) 출력을 생략해 디코딩을 단축
     coalesce_wait_ms: int = 15  # 동시 요청 자동 마이크로배칭 대기창(ms, 0이면 비활성)

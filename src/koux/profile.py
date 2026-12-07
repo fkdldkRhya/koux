@@ -392,6 +392,12 @@ async def build_profile(root: Path, cfg: ProjectConfig, engine, settings: Settin
 
     if repl := replacements(root, cfg, current=texts):
         prof["replacements"] = repl
+    from koux import teamgate
+
+    # 팀 탐지기는 저장소가 아니라 koux 홈에 둔다(문구에서 나온 가중치라 공유하지 않는다). 기록이 적으면 만들지 않는다
+    if gate := teamgate.build(root, cfg, current=texts):
+        gate.save(teamgate.gate_path(settings.home, cfg.root))
+        prof["team_gate"] = dict(gate.meta)
     from koux.naturalness import count_awkward
 
     if awkward := count_awkward(texts):
