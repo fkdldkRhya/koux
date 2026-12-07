@@ -70,26 +70,36 @@ glossary:
 
 의도한 문구는 해당 줄이나 바로 윗줄에 `koux-ignore` 주석을 달아 제외할 수 있습니다.
 
-## Layer 4 경량 ONNX 게이트 (선택)
+## Layer 4 경량 ONNX 게이트 · Apple Silicon MLX 백엔드 (선택)
 
 PyTorch 없이 `onnxruntime` + `tokenizers`만으로 자연스러운 UI 문구를 사전 필터링해 LLM 호출과 과교정을 크게 줄일 수 있습니다.
 
 ```bash
 pip install 'koux[gate]'
-koux gate install <ONNX-번들-경로-또는-아카이브-URL> --name v4
+koux gate install <ONNX-번들-경로-또는-아카이브-URL> --name v5
 koux gate status
 koux gate score "설정을 저장했어요." --type toast
-koux gate remove v4
+koux gate remove v5
 ```
 
 설치된 활성 게이트는 `~/.koux/models/`에서 자동 인식되며, `KOUX_GATE_MODEL`을 지정하면 해당 경로가 우선합니다.
+
+Apple Silicon Mac에서는 Ollama 서버 없이 `mlx-lm` 인프로세스 백엔드로 상업용(Apache-2.0) 모델을 바로 실행할 수 있습니다.
+
+```bash
+pip install 'koux[mlx]'
+koux check "비밀번호가 성공적으로 변경되었습니다!" --type toast --backend mlx
+koux audit src/ --backend mlx --mlx-adapter /path/to/lora_adapter
+```
 
 ## 주요 환경변수
 
 | 키 | 기본값 | 설명 |
 |---|---|---|
-| `KOUX_BASE_URL` | `http://localhost:11434/v1` | OpenAI 호환 추론 서버 |
-| `KOUX_MODEL` | `gemma3:12b` | 모델 태그 |
+| `KOUX_BACKEND` | `openai_compat` | 추론 백엔드 (`openai_compat` · `mlx`) |
+| `KOUX_BASE_URL` | `http://localhost:11434/v1` | OpenAI 호환 추론 서버 (`openai_compat`) |
+| `KOUX_MODEL` | `gemma3:12b` | 모델 태그 또는 HF MLX repo (`mlx` 기본: `Kanana-1.5-8B-4bit`) |
+| `KOUX_MLX_ADAPTER_PATH` | (없음) | `backend=mlx`일 때 적용할 로컬 LoRA 어댑터 디렉터리 |
 | `KOUX_DEFAULT_TONE` | `friendly` | 기본 톤 (`friendly` · `b2b` · `formal`) |
 | `KOUX_GATE_MODEL` | (자동/`~/.koux/models/active`) | Layer 4 ONNX/PyTorch 게이트 모델 경로 |
 | `KOUX_GATE_THRESHOLD` | `0.70` | 게이트 확률 임계값 (미만은 LLM 스킵) |

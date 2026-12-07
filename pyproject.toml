@@ -24,6 +24,9 @@ gate = [
     "onnxruntime>=1.20.0",
     "tokenizers>=0.20.0",
 ]
+mlx = [
+    "mlx-lm>=0.25.0",
+]
 
 [project.scripts]
 koux = "koux.cli:app"

@@ -47,12 +47,32 @@ def build_engine(settings: Settings, project: ProjectConfig | None = None, *, qu
     return Engine(adapter, glossary, settings, recorder, gate=gate)
 
 
-MODEL_HELP = "모델 태그 (기본: KOUX_MODEL, 예: gemma4:26b-a4b)"
+MODEL_HELP = "모델 태그 또는 HF repo (기본: KOUX_MODEL, MLX 기본: Kanana-1.5-8B-4bit)"
+BACKEND_HELP = "추론 백엔드 (openai_compat | mlx, 기본: KOUX_BACKEND)"
+MLX_ADAPTER_HELP = "MLX 로컬 LoRA 어댑터 디렉터리 (기본: KOUX_MLX_ADAPTER_PATH)"
 
 
-def load_settings(model: str | None = None) -> Settings:
+def load_settings(
+    model: str | None = None,
+    backend: str | None = None,
+    mlx_adapter: Path | None = None,
+) -> Settings:
+    from koux.adapters import DEFAULT_MLX_MODEL
+
     settings = Settings()
-    return settings.model_copy(update={"model": model}) if model else settings
+    updates: dict[str, object] = {}
+    if backend:
+        updates["backend"] = backend
+    if mlx_adapter is not None:
+        updates["mlx_adapter_path"] = mlx_adapter
+    effective_backend = backend or settings.backend
+    if model:
+        updates["model"] = model
+    elif backend == "mlx" and settings.model == Settings.model_fields["model"].default:
+        updates["model"] = DEFAULT_MLX_MODEL
+    elif effective_backend == "mlx" and settings.model == "gemma3:12b":
+        updates["model"] = DEFAULT_MLX_MODEL
+    return settings.model_copy(update=updates) if updates else settings
 
 
 def resolve_tone(flag: Tone | None, project: ProjectConfig | None, settings: Settings) -> Tone:
@@ -68,9 +88,11 @@ def check(
     advise: bool = typer.Option(False, "--advise", help="모호한 도메인 용어가 있으면 비즈니스 맥락 기반 UX 대안까지 추천"),
     as_json: bool = typer.Option(False, "--json", help="결과 JSON을 stdout으로"),
     model: str | None = typer.Option(None, "--model", "-m", help=MODEL_HELP),
+    backend: str | None = typer.Option(None, "--backend", help=BACKEND_HELP),
+    mlx_adapter: Path | None = typer.Option(None, "--mlx-adapter", help=MLX_ADAPTER_HELP),
 ) -> None:
     """문구 하나를 터미널에서 바로 윤문한다."""
-    settings = load_settings(model)
+    settings = load_settings(model, backend=backend, mlx_adapter=mlx_adapter)
     project = load_project_config(Path.cwd())
     engine = build_engine(settings, project, quiet=True)
     t = resolve_tone(tone, project, settings)
@@ -99,6 +121,8 @@ def audit(
     limit: int = typer.Option(100, "--limit", help="최대 검수 문구 수"),
     as_json: bool = typer.Option(False, "--json", help="결과 JSON을 stdout으로"),
     model: str | None = typer.Option(None, "--model", "-m", help=MODEL_HELP),
+    backend: str | None = typer.Option(None, "--backend", help=BACKEND_HELP),
+    mlx_adapter: Path | None = typer.Option(None, "--mlx-adapter", help=MLX_ADAPTER_HELP),
 ) -> None:
     """파일·폴더 또는 git 변경분의 한국어 UX 문구를 일괄 검수하고 도메인 UX 추천을 출력한다."""
     from koux.hooks.extract import extract_strings, is_explicitly_included, is_target, is_test_file
@@ -108,7 +132,7 @@ def audit(
 
     anchor = (paths[0] if paths else Path.cwd()).resolve()
     project = load_project_config(anchor if anchor.is_dir() else anchor.parent)
-    settings = load_settings(model)
+    settings = load_settings(model, backend=backend, mlx_adapter=mlx_adapter)
     engine = build_engine(settings, project, quiet=True)
     t = resolve_tone(tone, project, settings)
 
@@ -208,6 +232,8 @@ def eval_cmd(
     path: Path = typer.Argument(..., exists=True, help="평가셋 JSONL"),
     show_all: bool = typer.Option(False, "--all", help="바뀌지 않은 항목도 표시"),
     model: str | None = typer.Option(None, "--model", "-m", help=MODEL_HELP),
+    backend: str | None = typer.Option(None, "--backend", help=BACKEND_HELP),
+    mlx_adapter: Path | None = typer.Option(None, "--mlx-adapter", help=MLX_ADAPTER_HELP),
     batch: int = typer.Option(1, "--batch", "-b", help="한 번에 보낼 문구 수 (훅은 여러 개를 묶어 보냄)"),
     repeat: int = typer.Option(1, "--repeat", "-r", help="같은 조건으로 반복해 판정이 흔들리는 문구를 찾음"),
     auto: bool = typer.Option(False, "--auto", help="컴포넌트를 알려 주지 않고 모델이 추론하게 함 (훅과 같은 조건)"),
@@ -222,7 +248,7 @@ def eval_cmd(
         update["temperature"] = temperature
     if seed is not None:
         update["seed"] = seed
-    settings = load_settings(model).model_copy(update=update)
+    settings = load_settings(model, backend=backend, mlx_adapter=mlx_adapter).model_copy(update=update)
     engine = build_engine(settings, quiet=True)
     con = make_console()
     with con.status(f"{settings.model}로 평가 중… (배치 {batch}, {repeat}회)"):
@@ -299,6 +325,8 @@ def serve(
     host: str | None = typer.Option(None, "--host", help="기본: KOUX_HOST (127.0.0.1). 팀 공유는 0.0.0.0"),
     port: int | None = typer.Option(None, "--port", help="기본: KOUX_PORT (8000)"),
     model: str | None = typer.Option(None, "--model", "-m", help=MODEL_HELP),
+    backend: str | None = typer.Option(None, "--backend", help=BACKEND_HELP),
+    mlx_adapter: Path | None = typer.Option(None, "--mlx-adapter", help=MLX_ADAPTER_HELP),
 ) -> None:
     """MCP 서버를 띄운다."""
     from koux.server.app import build_server
@@ -306,16 +334,21 @@ def serve(
 
     if transport not in ("http", "stdio"):
         raise typer.BadParameter("http 또는 stdio")
-    settings = load_settings(model)
+    settings = load_settings(model, backend=backend, mlx_adapter=mlx_adapter)
     host = host or settings.host
     port = port or settings.port
     engine = build_engine(settings)
     ok, msg = asyncio.run(engine.adapter.health())
     shown = _lan_ip() if host in ("0.0.0.0", "::") else host
+    if settings.backend == "mlx":
+        adp_suffix = f" + {settings.mlx_adapter_path.name}" if settings.mlx_adapter_path else ""
+        adapter_label = f"mlx (local{adp_suffix})"
+    else:
+        adapter_label = f"{settings.backend} → {settings.base_url}"
     info = BannerInfo(
         transport="streamable-http" if transport == "http" else "stdio",
         url=f"http://{shown}:{port}/mcp" if transport == "http" else None,
-        adapter=f"{settings.backend} → {settings.base_url}", model=settings.model, connected=ok, connect_msg=msg,
+        adapter=adapter_label, model=settings.model, connected=ok, connect_msg=msg,
         tone=settings.default_tone, key_count=len(settings.api_keys), rate_limit=settings.rate_limit_per_min,
         log_level=settings.log_level, log_file=settings.log_file, version=__version__,
     )

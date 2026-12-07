@@ -80,3 +80,107 @@ async def test_seed_sent_only_when_set(respx_mock, settings):
     await OpenAICompatAdapter(settings).generate([], temperature=0, max_tokens=1)
     assert "seed" not in json.loads(route.calls[0].request.content)
     assert json.loads(route.calls[1].request.content)["seed"] == 7
+
+
+def test_mlx_registered_in_registry(settings):
+    from koux.adapters import DEFAULT_MLX_MODEL, MlxAdapter
+
+    s = settings.model_copy(update={"backend": "mlx", "model": DEFAULT_MLX_MODEL})
+    a = registry.create("mlx", s)
+    assert isinstance(a, MlxAdapter)
+    assert a.name == f"mlx:{DEFAULT_MLX_MODEL}"
+    assert "mlx" in registry.names()
+
+
+async def test_mlx_health_when_package_missing(monkeypatch, settings):
+    import importlib.util
+
+    from koux.adapters.mlx import MlxAdapter
+
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)
+    ok, msg = await MlxAdapter(settings.model_copy(update={"backend": "mlx"})).health()
+    assert not ok
+    assert "mlx-lm" in msg
+
+
+async def test_mlx_health_checks_paths_and_ok(monkeypatch, settings, tmp_path):
+    import importlib.util
+
+    from koux.adapters.mlx import MlxAdapter
+
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: object())
+    missing = tmp_path / "no_adapter"
+    ok, msg = await MlxAdapter(settings.model_copy(update={"backend": "mlx", "mlx_adapter_path": missing})).health()
+    assert not ok and "어댑터" in msg
+
+    adp = tmp_path / "lora_v2"
+    adp.mkdir()
+    ok, msg = await MlxAdapter(
+        settings.model_copy(update={"backend": "mlx", "model": "org/repo-4bit", "mlx_adapter_path": adp})
+    ).health()
+    assert ok and "lora_v2" in msg
+
+    ok_local, msg_local = await MlxAdapter(
+        settings.model_copy(update={"backend": "mlx", "model": str(tmp_path / "missing_model")})
+    ).health()
+    assert not ok_local and "로컬 MLX 모델" in msg_local
+
+
+async def test_mlx_generate_with_mocked_mlx_lm(monkeypatch, settings, tmp_path):
+    import sys
+    import types
+
+    from koux.adapters.mlx import MlxAdapter
+
+    adp = tmp_path / "kanana_v2"
+    adp.mkdir()
+    calls: dict[str, object] = {}
+
+    class DummyTokenizer:
+        def apply_chat_template(self, messages, *, tokenize=False, add_generation_prompt=True):
+            # Intentionally omits enable_thinking to exercise TypeError fallback
+            calls["messages"] = messages
+            return "<prompt>"
+
+    def fake_load(model_id, adapter_path=None):
+        calls["load"] = (model_id, adapter_path)
+        return "FAKE_MODEL", DummyTokenizer()
+
+    def fake_generate(model, tokenizer, *, prompt, max_tokens, sampler, verbose=False):
+        calls["generate"] = (model, prompt, max_tokens, sampler, verbose)
+        return '{"items":[{"id":"1","polished":"저장했어요","reason":"간결화"}]}'
+
+    fake_mlx = types.ModuleType("mlx_lm")
+    fake_mlx.load = fake_load
+    fake_mlx.generate = fake_generate
+    fake_su = types.ModuleType("mlx_lm.sample_utils")
+    fake_su.make_sampler = lambda temp=0.0: f"sampler:{temp}"
+
+    monkeypatch.setitem(sys.modules, "mlx_lm", fake_mlx)
+    monkeypatch.setitem(sys.modules, "mlx_lm.sample_utils", fake_su)
+
+    s = settings.model_copy(update={"backend": "mlx", "model": "org/kanana-4bit", "mlx_adapter_path": adp})
+    adapter = MlxAdapter(s)
+    out = await adapter.generate([{"role": "user", "content": "hi"}], temperature=0.0, max_tokens=256)
+    assert "저장했어요" in out
+    assert calls["load"] == ("org/kanana-4bit", str(adp))
+    assert calls["generate"] == ("FAKE_MODEL", "<prompt>", 256, "sampler:0.0", False)
+    await adapter.close()
+    assert adapter._loaded_model is None
+
+
+def test_load_settings_mlx_defaults_model(monkeypatch, tmp_path):
+    from koux.adapters import DEFAULT_MLX_MODEL
+    from koux.cli import load_settings
+
+    monkeypatch.delenv("KOUX_MODEL", raising=False)
+    monkeypatch.delenv("KOUX_BACKEND", raising=False)
+    adp = tmp_path / "adp"
+    s = load_settings(None, backend="mlx", mlx_adapter=adp)
+    assert s.backend == "mlx"
+    assert s.model == DEFAULT_MLX_MODEL
+    assert s.mlx_adapter_path == adp
+
+    s_custom = load_settings("mlx-community/Qwen3-4B-Instruct-2507-4bit", backend="mlx")
+    assert s_custom.model == "mlx-community/Qwen3-4B-Instruct-2507-4bit"
+

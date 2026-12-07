@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     backend: str = "openai_compat"
     base_url: str = "http://localhost:11434/v1"
     model: str = "gemma3:12b"
+    mlx_adapter_path: Path | None = None  # backend="mlx"일 때 적용할 로컬 LoRA 어댑터 디렉터리
     api_base_key: str | None = None
     temperature: float = 0.0  # 같은 문구는 같은 판정: 종료 게이트 재검수 때 판정이 뒤집히지 않게
     seed: int | None = None  # 재현 측정용. 지원하는 서버(Ollama 등)에만 전달
