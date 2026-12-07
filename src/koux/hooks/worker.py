@@ -129,7 +129,7 @@ def _resolved(st: SessionState, item: dict) -> bool:
 
 def _apply(st: SessionState, root: Path, items: list[dict], result: AuditResult, settings: Settings | None = None) -> set[str]:
     """배치 결과를 상태에 반영하고 검수하지 못한 id를 돌려준다."""
-    from koux.gate import NO_EXACT_FIX
+    from koux.gate import NO_EXACT_FIX, SOFT_REVIEW
 
     by_id = {i["id"]: i for i in items}
     issued = set()
@@ -147,7 +147,7 @@ def _apply(st: SessionState, root: Path, items: list[dict], result: AuditResult,
             key=key, file=str(f), line=src.get("line") or 0, original=original, suggested=suggested,
             reason=clean(iss.reason, MAX_REASON), refs=find_references(root, original, exclude=f),
             baseline_count=max(1, count_open(f, original)),
-            advice=clean(iss.advice, MAX_SUGGESTED) if iss.advice else None, exact=exact,
+            advice=clean(iss.advice, MAX_SUGGESTED) if iss.advice else None, exact=exact, soft=iss.suggested == SOFT_REVIEW,
         )
         if exact:
             st.suggested.add(text_hash(suggested))

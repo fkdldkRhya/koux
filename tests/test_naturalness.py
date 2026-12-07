@@ -436,3 +436,19 @@ def test_detect_mechanical_layer3_rules(text, expected_kind):
 ])
 def test_detect_mechanical_layer3_ignores_clean_copy(text):
     assert detect_awkward(text, ComponentType.GENERAL) == []
+
+
+def test_team_punctuation_is_not_an_ai_tell():
+    """낫표·가운뎃점·줄표를 팀이 일부러 쓰는 저장소(emma: 「」 64개, · 201개)에서는 'AI체 문장부호' 규칙을 끈다."""
+    from koux.naturalness import detect_awkward
+    from koux.profile import punctuation_habits
+    from koux.projectcfg import ProjectConfig, project_overrides
+
+    text = "다른 거래처로 옮기려면 「복사하여 등록」을 사용하세요."
+    assert any(m.kind == "ai_punctuation" for m in detect_awkward(text))
+    assert not any(m.kind == "ai_punctuation" for m in detect_awkward(text, keep_punct=["「」"]))
+    assert not detect_awkward("도면 · 시방서 · 계산서 PDF를 분석합니다.", keep_punct=["·"])
+    texts = [f"「화면 {i}」을 여세요." for i in range(12)] + ["가 · 나 · 다"] * 3 + ["저장했습니다."] * 50
+    assert punctuation_habits(texts) == {"「」": 12}  # 10개 이상 쓰는 부호만
+    over = project_overrides(ProjectConfig(root=".", auto={"strings": 100, "quality": 0.9, "punct": {"「」": 12}}))
+    assert over["project"]["keep_punct"] == ["「」"]

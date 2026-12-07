@@ -304,7 +304,14 @@ def _detect_ai_punctuation(text: str) -> list[AwkwardMatch]:
     return out
 
 
-def detect_awkward(text: str, component_type: ComponentType | str = ComponentType.GENERAL) -> list[AwkwardMatch]:
+_PUNCT_CLASS = {"—": "—", "–": "—", "·": "·", " · ": "·"}
+
+
+def _punct_class(token: str) -> str:
+    return _PUNCT_CLASS.get(token, "「」")  # 나머지 ai_punctuation 토큰은 꺾쇠/낫표 인용
+
+
+def detect_awkward(text: str, component_type: ComponentType | str = ComponentType.GENERAL, *, keep_punct: list[str] | tuple = ()) -> list[AwkwardMatch]:
     """원문에서 어색한 한국어 조어·비관용적 풀이·기계적 오탈자/조사/구두점·AI체 문장부호·개발자투 서술어를 찾는다."""
     comp = component_type.value if isinstance(component_type, ComponentType) else str(component_type)
     is_api_doc = comp == ComponentType.API_DOC.value
@@ -333,6 +340,8 @@ def detect_awkward(text: str, component_type: ComponentType | str = ComponentTyp
             seen_tokens.add(m.token)
             matches.append(m)
     for m in _detect_ai_punctuation(text):
+        if _punct_class(m.token) in keep_punct:  # 이 팀이 일부러 쓰는 부호: AI체가 아니다
+            continue
         if m.token not in seen_tokens:
             seen_tokens.add(m.token)
             matches.append(m)

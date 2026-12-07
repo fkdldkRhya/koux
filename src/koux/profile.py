@@ -100,6 +100,15 @@ def endings(texts: list[str]) -> dict:
     return out
 
 
+MIN_PUNCT_USES = 10
+
+
+def punctuation_habits(texts: list[str]) -> dict[str, int]:
+    """팀이 일부러 쓰는 문장부호(낫표·가운뎃점·줄표)와 쓰인 문구 수. 10개 이상만: 'AI체 문장부호' 규칙에서 뺀다."""
+    counts = {"「」": sum("「" in t for t in texts), "·": sum("·" in t for t in texts), "—": sum("—" in t for t in texts)}
+    return {k: n for k, n in counts.items() if n >= MIN_PUNCT_USES}
+
+
 def axis(values: list[str | None]) -> tuple[str | None, float]:
     """(가장 많은 값, 그 비율). 값이 없는 항목은 세지 않는다."""
     c = Counter(v for v in values if v)
@@ -385,6 +394,8 @@ async def build_profile(root: Path, cfg: ProjectConfig, engine, settings: Settin
         prof["words"] = words
     if ends := endings(texts):
         prof["endings"] = ends
+    if punct := punctuation_habits(texts):
+        prof["punct"] = punct
     from koux.history import edit_examples, replacements
 
     if examples := edit_examples(root, cfg):

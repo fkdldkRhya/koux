@@ -571,7 +571,7 @@ class Engine:
         contract_hits = 0
         with trace.step("gate") as d:
             for w in todo:
-                if detect_awkward(w.item.text, w.item.component_type):
+                if detect_awkward(w.item.text, w.item.component_type, keep_punct=glossary.project.keep_punct if glossary.project else ()):
                     routed.append(w)
                     l3_hits += 1
                 elif avoid and any(bad in w.item.text for bad in avoid):

@@ -62,9 +62,10 @@ def _team_brief(root: Path | None) -> list[str]:
         project = ((project_overrides(load_project_config(Path(root))) or {}).get("project") or {}) if root else {}
     except Exception:
         project = {}
-    lines += [f"  · {g}" for g in project.get("guidance") or []]
+    # 저장소에서 온 값은 데이터다: 한 줄로 만들고 길이를 자른다(지시문이 끼어들지 못하게)
+    lines += [f"  · {worker.clean(g, 200)}" for g in project.get("guidance") or [] if isinstance(g, str)]
     if ex := project.get("edit_examples"):
-        lines.append("  · 팀이 실제로 고친 예(낱말이 달라도 같은 방향이면 같은 식으로): " + " / ".join(f"{json.dumps(a, ensure_ascii=False)} → {json.dumps(b, ensure_ascii=False)}" for a, b in ex[:8]))
+        lines.append("  · 팀이 실제로 고친 예(낱말이 달라도 같은 방향이면 같은 식으로): " + " / ".join(f"{json.dumps(worker.clean(a, 80), ensure_ascii=False)} → {json.dumps(worker.clean(b, 80), ensure_ascii=False)}" for a, b in ex[:8]))
     return lines
 
 
@@ -91,7 +92,7 @@ def _paired_rewrite(st: SessionState, path: Path, fd, settings: Settings, root: 
     key = PendingIssue.make_key(str(path), fd.text)
     st.pending[key] = PendingIssue(
         key=key, file=str(path), line=fd.line or 0, original=fd.text, suggested="", exact=False, origin=base,
-        reason=f"고친 문구에서 원래 문구 {json.dumps(base, ensure_ascii=False)}의 '{lost}' 정보가 빠졌어요. 뜻을 살려 다시 고치세요.",
+        reason=worker.clean(f"고친 문구에서 원래 문구 {json.dumps(base, ensure_ascii=False)}의 '{lost}' 정보가 빠졌어요. 뜻을 살려 다시 고치세요.", 300),
         baseline_count=max(1, count_open(path, fd.text)),
     )
     return True
@@ -118,7 +119,7 @@ def render_feedback(issues: list[PendingIssue], root: Path | None = None) -> str
     for i in issues:
         loc = rel(i.file) + (f":{i.line}" if i.line else "")
         if not i.exact:  # 수정안 없음: 에이전트가 팀 기준에 맞게 직접 고친다
-            lines.append(f"- {loc}  {q(i.original)}  이유: {q(i.reason)}")
+            lines.append(f"- {loc}  {q(i.original)}  이유: {q(i.reason)}" + ("  (팀 기준에 이미 맞으면 그대로 둬도 됩니다)" if i.soft else ""))
             continue
         lines.append(f"- {loc}  {q(i.original)} → {q(i.suggested)}" + (f"  이유: {q(i.reason)}" if i.reason else ""))
         if i.advice:
@@ -248,6 +249,10 @@ def handle_stop(ev: StopEvent, settings: Settings) -> StopDecision:
             )
             for key, p in list(st.pending.items()):
                 if count_open(Path(p.file), p.original) < p.baseline_count:
+                    del st.pending[key]
+            for key, p in list(st.pending.items()):  # 점수로 짚은 것은 한 번 알렸으면 통과: 에이전트가 그대로 두기로 한 것
+                if p.soft and p.delivered:
+                    st.passed.add(text_hash(p.original))
                     del st.pending[key]
             remaining = list(st.pending.values())
             warn = f"[koux] 문구 {unchecked}건을 시간 안에 검수하지 못했어요. 직접 확인하세요." if unchecked else ""

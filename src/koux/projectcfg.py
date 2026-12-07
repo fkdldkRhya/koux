@@ -1,5 +1,6 @@
 """저장소별 .koux.yaml (톤·glossary 덮어쓰기·대상/제외 경로)."""
 
+import re
 from pathlib import Path
 
 import yaml
@@ -86,6 +87,7 @@ def _ending_guidance(a: dict) -> list[str]:
     return out
 
 
+_SAFE_WORD = re.compile(r"[가-힣A-Za-z0-9]{1,12}( [가-힣A-Za-z0-9]{1,12})?")
 _TONE_STYLE = {"b2b": "hapsho", "formal": "hapsho", "friendly": "haeyo"}
 
 
@@ -113,8 +115,8 @@ def project_overrides(cfg: ProjectConfig) -> dict | None:
         guidance += _ending_guidance(a)
         preferred_words = [
             word for word, f in (a.get("words") or {}).items()
-            if isinstance(word, str) and word.strip() and isinstance(f, (int, float)) and f >= FOLLOW_WEAK
-        ]
+            if isinstance(word, str) and _SAFE_WORD.fullmatch(word) and isinstance(f, (int, float)) and f >= FOLLOW_WEAK
+        ]  # 낱말 자리에는 낱말만: 저장소가 쓴 값이 에이전트 안내문에 문장으로 실리지 않게
         if len(preferred_words) == 1:
             w = preferred_words[0]
             guidance.append(f"이 프로젝트는 '{w}'{_ira(w)}는 단어를 쓴다. 같은 뜻의 다른 단어로 바꾸지 않는다.")
@@ -140,6 +142,7 @@ def project_overrides(cfg: ProjectConfig) -> dict | None:
         "product": product,
         "replacements": dict(list(repl.items())[:40]),
         "speech_style": style,
+        "keep_punct": [k for k in ("「」", "·", "—") if isinstance((a.get("punct") or {}).get(k), int)],
         "edit_examples": [[x[0][:80], x[1][:80]] for x in (a.get("edit_examples") or [])
                           if isinstance(x, list) and len(x) == 2 and all(isinstance(t, str) for t in x)][:12],
         "terms": terms[:MAX_TERMS],

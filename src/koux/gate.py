@@ -302,7 +302,8 @@ _BYPASS_MESSAGES: dict[str, str] = {
 
 
 NEEDS_REWRITE = "(검토 필요)"  # 정확한 수정안이 없다: 에이전트(또는 사람)가 팀 기준에 맞게 고친다
-NO_EXACT_FIX = frozenset({NEEDS_REWRITE, "(LLM 검토 권장)"})
+SOFT_REVIEW = "(LLM 검토 권장)"  # 점수로 짚었다(팀 탐지기·게이트): 볼 만하다는 신호일 뿐, 그대로 둬도 된다
+NO_EXACT_FIX = frozenset({NEEDS_REWRITE, SOFT_REVIEW})
 _STYLE_MISMATCH = {
     "hapsho": "[team:말투] 이 저장소는 합쇼체(~합니다)인데 해요체로 끝나요. 뜻과 낱말은 그대로 두고 끝맺음만 고치세요",
     "haeyo": "[team:말투] 이 저장소는 해요체(~해요)인데 합쇼체로 끝나요. 뜻과 낱말은 그대로 두고 끝맺음만 고치세요",
@@ -353,7 +354,7 @@ def gate_lint_items(
                 )
             )
 
-        l3 = detect_awkward(it.text, it.component_type)
+        l3 = detect_awkward(it.text, it.component_type, keep_punct=project.keep_punct if project else ())
         avoid_hits = [(bad, good) for bad, good in avoid_map.items() if bad and bad in it.text]
         bypass = detect_gate_bypass(it.text, it.component_type, tone)
 
@@ -395,7 +396,7 @@ def gate_lint_items(
         rest: list[int] = []
         for idx, sc in zip(to_score_idx, team_gate.score([items[i].text for i in to_score_idx])):
             if sc >= team_threshold:
-                reasons_by_idx[idx] = (NEEDS_REWRITE, f"[team] 이 팀이 이전에 고쳐 온 문구와 비슷해요 (점수 {sc:.2f})")
+                reasons_by_idx[idx] = (SOFT_REVIEW, f"[team] 이 팀이 이전에 고쳐 온 문구와 비슷해요 (점수 {sc:.2f})")
             else:
                 rest.append(idx)
         to_score_idx = rest
@@ -405,7 +406,7 @@ def gate_lint_items(
         for idx, sc in zip(to_score_idx, scores):
             if sc >= threshold:
                 reasons_by_idx[idx] = (
-                    "(LLM 검토 권장)",
+                    SOFT_REVIEW,
                     f"[gate] 어색한 한국어 UX 문구 의심 (확률 {sc:.2f} ≥ {threshold:.2f})",
                 )
 

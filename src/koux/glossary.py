@@ -38,6 +38,7 @@ class ProjectRules(BaseModel):
     samples: list[str] = []  # 이 프로젝트의 기존 문구 예
     replacements: dict[str, str] = {}  # 팀이 기록에서 반복해 바꿔 온 낱말 → 대신 쓰는 낱말 (모델 없이 적용)
     edit_examples: list[list[str]] = []  # 팀이 실제로 고친 [전, 후] 예 (기록에서)
+    keep_punct: list[str] = []  # 팀이 일부러 쓰는 문장부호("「」", "·", "—"): AI체로 보지 않는다
     speech_style: str | None = None  # 저장소의 말투("hapsho"|"haeyo"): 어긋난 문구는 게이트를 건너뛰어 리라이터로
 
 
