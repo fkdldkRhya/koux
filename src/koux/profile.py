@@ -4,6 +4,7 @@
 """
 
 import json
+import os
 import random
 import re
 import subprocess
@@ -31,6 +32,11 @@ WORD_GROUPS: list[list[str]] = [
 MIN_WORD_USES = 5
 # 프로필은 화면 문구의 관례를 본다: 문서 목업·스크립트·도구·시드는 빼야 표본이 UI 쪽에 모인다 (훅 검수 대상에서는 빼지 않는다)
 PROFILE_SKIP_DIRS = {"docs", "doc", "scripts", "tools", "examples", "example", "fixtures", "mocks", "migrations", "seeds", "seed", ".storybook"}
+_WALK_SKIP_DIRS = frozenset({
+    "node_modules", ".git", ".hg", ".svn", ".venv", "venv", "__pycache__", ".pytest_cache",
+    "dist", "build", ".next", ".nuxt", ".output", ".cache", ".koux", ".private-data",
+    "target", "vendor", "coverage", "Library", "Applications", ".Trash",
+})
 TERM_MIN_COUNT, TERM_MIN_FILES, TERM_POOL = 5, 3, 60
 _TOKEN = re.compile(r"[가-힣A-Za-z][가-힣A-Za-z0-9-]{1,11}")
 _PARTICLE = re.compile(r"(으로|에서|에게|까지|부터|이나|이랑|을|를|이|가|은|는|에|의|로|와|과|도|만)$")
@@ -94,7 +100,13 @@ def _files(root: Path) -> list[Path]:
         out = subprocess.run(["git", "ls-files", "-co", "--exclude-standard"], cwd=root, capture_output=True, text=True, check=True).stdout
         return [root / f for f in out.splitlines() if f]
     except (OSError, subprocess.CalledProcessError):
-        return [p for p in root.rglob("*") if p.is_file()]
+        found: list[Path] = []
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [d for d in dirnames if d not in _WALK_SKIP_DIRS]
+            base = Path(dirpath)
+            for fn in filenames:
+                found.append(base / fn)
+        return found
 
 
 def _profile_target(p: Path, root: Path, cfg: ProjectConfig) -> bool:
@@ -158,9 +170,12 @@ def _term_pool(occ: list[tuple[str, str]]) -> dict[str, tuple[int, int]]:
 async def _pick_terms(engine, settings: Settings, pool: dict[str, tuple[int, int]]) -> list[dict]:
     if not pool:
         return []
+    adapter = getattr(engine, "adapter", None)
+    if adapter is None:
+        return [{"term": t, "count": n, "files": f} for t, (n, f) in list(pool.items())[:MAX_TERMS]]
     user = _template("terms.md").substitute(candidates_json=json.dumps(list(pool), ensure_ascii=False))
     try:
-        raw = await engine.adapter.generate([{"role": "user", "content": user}], temperature=settings.temperature, max_tokens=512, json_mode=True)
+        raw = await adapter.generate([{"role": "user", "content": user}], temperature=settings.temperature, max_tokens=512, json_mode=True)
         picked = extract_json(raw).get("terms") or []
     except (AdapterError, ValueError, AttributeError):
         return []
@@ -251,6 +266,9 @@ def _extract_comment_concepts(root: Path, cfg: ProjectConfig, terms: list[str]) 
 
 async def build_profile(root: Path, cfg: ProjectConfig, engine, settings: Settings) -> dict:
     """.koux.yaml의 auto: 블록에 쓸 프로필."""
+    progress = getattr(engine, "_on_progress", None)
+    if callable(progress):
+        progress("Scanning repository files…")
     strings = collect_strings(root, cfg)
     head = {"generated": date.today().isoformat(), "strings": len(strings)}
     if len(strings) < MIN_STRINGS:
@@ -261,7 +279,10 @@ async def build_profile(root: Path, cfg: ProjectConfig, engine, settings: Settin
 
     sample = _sample(strings, settings.profile_sample)
     items = [CopyItem(id=str(i), text=t, component_type=ComponentType.AUTO) for i, t in enumerate(sample)]
-    outs, _ = await engine.run(items, judge_tone, verify=True)
+    if callable(progress):
+        target = getattr(engine, "target_label", None) or settings.model
+        progress(f"Found {len(strings)} Korean UI strings — evaluating {len(items)} samples via {target}…")
+    outs, _ = await engine.run(items, judge_tone, verify=True, include_reason=False)
     judged = [o for o in outs if not o.fallback_reason]
     if not judged:
         reasons = {(o.fallback_reason or "").split(":")[0] for o in outs}
@@ -291,6 +312,8 @@ async def build_profile(root: Path, cfg: ProjectConfig, engine, settings: Settin
 
     if awkward := count_awkward(texts):
         prof["awkward"] = awkward
+    if callable(progress):
+        progress("Extracting domain terminology…")
     term_candidates = await _pick_terms(engine, settings, _term_pool(_occurrences(root, cfg)))
     prof["term_candidates"] = term_candidates
     if concepts := _extract_comment_concepts(root, cfg, [c["term"] for c in term_candidates]):

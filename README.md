@@ -15,7 +15,7 @@
   <img alt="License Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-8B5CF6" />
   <img alt="Unseen F1 0.907" src="https://img.shields.io/badge/unseen_F1-0.907-10B981" />
   <img alt="Holdout Overcorrection 0%" src="https://img.shields.io/badge/holdout_overcorrection-0%25-10B981" />
-  <img alt="Tests 481 passed" src="https://img.shields.io/badge/tests-481_passed-22C55E" />
+  <img alt="Tests 500 passed" src="https://img.shields.io/badge/tests-500_passed-22C55E" />
 </p>
 
 <p align="center">
@@ -195,3 +195,10 @@ koux eval eval/naturalness.jsonl --batch 5
 
 - 공식 평가셋은 프롬프트 예시와 겹치지 않는지 `pytest`로 자동 검사합니다 (`eval/holdout.jsonl`, `eval/naturalness.jsonl`).
 - 개발 환경 및 기여 가이드는 [CONTRIBUTING.md](CONTRIBUTING.md), 코퍼스 채굴 파이프라인은 [eval/corpus/README.md](eval/corpus/README.md)를 참고하세요.
+
+---
+
+## 라이선스
+
+이 프로젝트는 **[Apache License 2.0](LICENSE)** 으로 배포됩니다. 저작권 고지 및 출처 표기는 [NOTICE](NOTICE)를 참고하세요.
+

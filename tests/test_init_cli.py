@@ -87,3 +87,57 @@ def test_install_profiles_unless_opted_out(tmp_path, monkeypatch, settings):
     monkeypatch.setattr(cli, "build_profile", boom)
     r = CliRunner().invoke(cli.app, ["install", "claude", "--project", str(tmp_path)])
     assert r.exit_code == 0 and "koux init" in r.output  # 모델이 없어도 설치는 성공
+
+
+def test_profile_files_prunes_ignored_dirs_outside_git(tmp_path):
+    from koux.profile import _files
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "App.tsx").write_text("<p>저장했어요</p>\n", encoding="utf-8")
+    (tmp_path / "node_modules" / "pkg").mkdir(parents=True)
+    (tmp_path / "node_modules" / "pkg" / "index.tsx").write_text("<p>무시</p>\n", encoding="utf-8")
+    (tmp_path / ".venv" / "lib").mkdir(parents=True)
+    (tmp_path / ".venv" / "lib" / "a.tsx").write_text("<p>무시</p>\n", encoding="utf-8")
+
+    found = {p.relative_to(tmp_path).as_posix() for p in _files(tmp_path)}
+    assert "src/App.tsx" in found
+    assert "node_modules/pkg/index.tsx" not in found
+    assert ".venv/lib/a.tsx" not in found
+
+
+def test_init_routes_to_remote_server(tmp_path, monkeypatch, respx_mock):
+    import json
+    import httpx
+
+    lines = "\n".join(f"<p>변경 사항을 저장할까요 {i}</p>" for i in range(16))
+    (tmp_path / "App.tsx").write_text(lines + "\n", encoding="utf-8")
+    monkeypatch.setenv("KOUX_SERVER_URL", "http://team.local:8000")
+    monkeypatch.setenv("KOUX_CLIENT_KEY", "test-key")
+
+    seen_payloads = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_payloads.append(json.loads(request.content))
+        assert request.headers.get("authorization") == "Bearer test-key"
+        return httpx.Response(
+            200,
+            json={
+                "issues": [],
+                "advisories": [],
+                "checked_count": len(seen_payloads[-1]["items"]),
+                "issue_count": 0,
+                "failed_ids": [],
+                "request_id": "req-test-1",
+            },
+        )
+
+    respx_mock.post("http://team.local:8000/v1/audit").mock(side_effect=handler)
+
+    r = CliRunner().invoke(cli.app, ["init", str(tmp_path)])
+    assert r.exit_code == 0, r.output
+    assert len(seen_payloads) == 1
+    assert seen_payloads[0]["include_reason"] is False
+    cfg = load_project_config(tmp_path)
+    assert cfg.auto["strings"] == 16
+    assert cfg.auto["quality"] == 1.0
+

@@ -1002,9 +1002,8 @@ def install(
     if not server:
         con.print("[dim]Hooks will use your local Ollama instance. To connect a team server, set KOUX_SERVER_URL and KOUX_CLIENT_KEY.[/]")
     if not no_profile and not user:
-        con.print("[dim]Analyzing repository copy conventions (~2 min; pass --no-profile to skip)…[/]")
         try:
-            root, prof = _make_profile(project, None)
+            root, prof = _make_profile(project, None, server=server, con=con)
             write_auto_block(root / CONFIG_NAME, prof)
             _print_profile(con, prof, root)
         except Exception as e:  # Install still succeeds without a live model; user can run koux init later
@@ -1075,10 +1074,92 @@ def _print_profile(con, prof: dict, root: Path) -> None:
         con.print(f"[dim]Awkward patterns ({sum(awk.values())}):[/] {detail}")
 
 
-def _make_profile(path: Path, model: str | None) -> tuple[Path, dict]:
-    settings = load_settings(model)
+class _RemoteProfileEngine:
+    """Routes build_profile sampling to a shared team server (/v1/audit) instead of local Ollama."""
+
+    adapter = None
+
+    def __init__(self, base_url: str, settings: Settings) -> None:
+        self.base_url = base_url
+        self.settings = settings
+        self.target_label = base_url
+        self._on_progress = None
+
+    async def run(self, items, tone: Tone, *, verify: bool = True, include_reason: bool | None = False):
+        from koux.types import ItemOutcome
+
+        try:
+            ar = await asyncio.to_thread(
+                _remote_audit,
+                self.base_url,
+                self.settings,
+                items=items,
+                tone=tone,
+                overrides=None,
+                advise=False,
+                include_reason=include_reason,
+            )
+        except Exception as e:
+            raise ProfileError(f"팀 서버({self.base_url})에 연결하지 못했어요: {e}") from e
+
+        issues_by_id = {iss.id: iss for iss in ar.issues}
+        failed_ids = set(ar.failed_ids)
+        outcomes: list[ItemOutcome] = []
+        for it in items:
+            if it.id in failed_ids:
+                outcomes.append(
+                    ItemOutcome(
+                        id=it.id,
+                        original=it.text,
+                        polished=it.text,
+                        changed=False,
+                        reason="",
+                        fallback_reason="model_unavailable",
+                    )
+                )
+            elif it.id in issues_by_id:
+                iss = issues_by_id[it.id]
+                outcomes.append(
+                    ItemOutcome(
+                        id=it.id,
+                        original=it.text,
+                        polished=iss.suggested,
+                        changed=True,
+                        reason=iss.reason,
+                    )
+                )
+            else:
+                outcomes.append(
+                    ItemOutcome(id=it.id, original=it.text, polished=it.text, changed=False, reason="")
+                )
+        return outcomes, None
+
+
+def _make_profile(
+    path: Path,
+    model: str | None,
+    *,
+    backend: str | None = None,
+    mlx_adapter: Path | None = None,
+    server: str | None = None,
+    local: bool = False,
+    con=None,
+) -> tuple[Path, dict]:
+    settings = load_settings(model, backend=backend, mlx_adapter=mlx_adapter)
     project = load_project_config(path)
-    engine = build_engine(settings, None, quiet=True)  # Evaluate cleanly without previous auto block bias
+    remote = _resolve_remote_server(
+        settings, server=server, local=local, model=model, backend=backend, mlx_adapter=mlx_adapter
+    )
+    if remote:
+        engine = _RemoteProfileEngine(remote, settings)
+    else:
+        engine = build_engine(settings, None, quiet=True)  # Evaluate cleanly without previous auto block bias
+
+    if con is not None:
+        with con.status(f"Analyzing repository copy ({escape(str(project.root))})…") as st:
+            engine._on_progress = lambda msg: st.update(escape(msg))
+            prof = asyncio.run(build_profile(project.root, project, engine, settings))
+        return project.root, prof
     return project.root, asyncio.run(build_profile(project.root, project, engine, settings))
 
 
@@ -1086,11 +1167,17 @@ def _make_profile(path: Path, model: str | None) -> tuple[Path, dict]:
 def init(
     path: Path = typer.Argument(Path("."), help="Repository path"),
     model: str | None = typer.Option(None, "--model", "-m", help=MODEL_HELP),
+    backend: str | None = typer.Option(None, "--backend", help=BACKEND_HELP),
+    mlx_adapter: Path | None = typer.Option(None, "--mlx-adapter", help=MLX_ADAPTER_HELP),
+    server: str | None = typer.Option(None, "--server", help="Remote team server URL (defaults to KOUX_SERVER_URL when set)"),
+    local: bool = typer.Option(False, "--local", help="Force local inference even when KOUX_SERVER_URL is configured"),
 ) -> None:
     """Analyze repository copy and write the auto: block in .koux.yaml (preserves manual settings)."""
     con = make_console()
     try:
-        root, prof = _make_profile(path, model)
+        root, prof = _make_profile(
+            path, model, backend=backend, mlx_adapter=mlx_adapter, server=server, local=local, con=con
+        )
     except ProfileError as e:
         con.print(f"[bold #EF4444]✖ {escape(str(e))}[/]")
         raise typer.Exit(1)
@@ -1103,11 +1190,17 @@ def init(
 def profile_cmd(
     path: Path = typer.Argument(Path("."), help="Repository path"),
     model: str | None = typer.Option(None, "--model", "-m", help=MODEL_HELP),
+    backend: str | None = typer.Option(None, "--backend", help=BACKEND_HELP),
+    mlx_adapter: Path | None = typer.Option(None, "--mlx-adapter", help=MLX_ADAPTER_HELP),
+    server: str | None = typer.Option(None, "--server", help="Remote team server URL (defaults to KOUX_SERVER_URL when set)"),
+    local: bool = typer.Option(False, "--local", help="Force local inference even when KOUX_SERVER_URL is configured"),
 ) -> None:
     """Preview repository tone and wording conventions without modifying .koux.yaml."""
     con = make_console()
     try:
-        root, prof = _make_profile(path, model)
+        root, prof = _make_profile(
+            path, model, backend=backend, mlx_adapter=mlx_adapter, server=server, local=local, con=con
+        )
     except ProfileError as e:
         con.print(f"[bold #EF4444]✖ {escape(str(e))}[/]")
         raise typer.Exit(1)
