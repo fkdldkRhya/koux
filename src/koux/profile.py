@@ -23,7 +23,7 @@ from koux.types import ComponentType, CopyItem, Tone
 
 _TRAIL = ".!?…~ \t\n)\"'」』"
 _HAPSHO = re.compile(r"(니다|니까|십시오)$")
-_HAEYO = re.compile(r"(?<!세)요$")
+_HAEYO = re.compile(r"(?<![세필중주수개소])요$")  # ~세요는 두 말투 모두, 필요·중요·주요·수요·개요·소요는 명사
 STYLE_TONE = {"haeyo": Tone.FRIENDLY, "hapsho": Tone.B2B}
 WORD_GROUPS: list[list[str]] = [
     ["삭제", "제거"], ["수정", "편집"], ["업로드", "올리기"], ["다운로드", "내려받기"], ["로그인", "로그 인"],
@@ -74,6 +74,13 @@ def speech_style(text: str) -> str | None:
     if _HAEYO.search(s):
         return "haeyo"
     return None
+
+
+def off_style(text: str, team_style: str | None) -> bool:
+    """저장소 말투와 어긋난 문구인가. '~할까요?' 확인 질문은 합쇼체 화면에서도 쓰므로 말투로 보지 않는다(끝맺음 축에서 따로 잰다)."""
+    if not team_style or text.strip().rstrip(_TRAIL).endswith("까요"):
+        return False
+    return speech_style(text) not in (None, team_style)
 
 
 _NOUN_END = re.compile(r"(없음|있음|됨|함|불가|필요|완료|실패|중)$")

@@ -562,7 +562,7 @@ class Engine:
             return todo
         avoid = glossary.project.avoid if glossary.project else {}
         team_style = glossary.project.speech_style if glossary.project else None
-        from koux.profile import speech_style
+        from koux.profile import off_style
 
         routed: list[_Work] = []
         to_score: list[_Work] = []
@@ -580,7 +580,7 @@ class Engine:
                 elif detect_gate_bypass(w.item.text, w.item.component_type, tone):
                     routed.append(w)
                     contract_hits += 1
-                elif team_style and speech_style(w.item.text) not in (None, team_style):
+                elif off_style(w.item.text, team_style):
                     routed.append(w)  # 저장소 말투와 어긋난 문구: 게이트는 팀 관례를 모른다
                     contract_hits += 1
                 else:
@@ -1000,9 +1000,9 @@ class Engine:
         # changed는 출력에서 빠졌다: 있으면 존중하고(false = 그대로), 없으면 polished가 원문과 다른지로 판단
         # 띄어쓰기·받침이 맞는 조사만 바꾼 수정은 고칠 이유(번역투·컴포넌트·톤·모호함)가 아니다 → 그대로
         if team_style:  # 저장소 말투와 어긋난 문구인데 수정안도 여전히 어긋나면(그대로 둔 것 포함) 말투를 짚어 다시 요청
-            from koux.profile import speech_style
+            from koux.profile import off_style, speech_style
 
-            if speech_style(w.masked) not in (None, team_style) and speech_style(polished or w.masked) != team_style:
+            if off_style(w.masked, team_style) and speech_style(polished or w.masked) != team_style:
                 return f"style_kept: {team_style}"
         if row.get("changed") is False or _squash(polished) == _squash(w.masked) or _particle_only_edit(w.masked, polished):
             w.finish(w.masked, False, "", component)

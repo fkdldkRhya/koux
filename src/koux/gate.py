@@ -330,7 +330,7 @@ def gate_lint_items(
     from koux.types import AuditIssue, AuditResult, UxAdvice
 
     from koux.history import apply_replacements
-    from koux.profile import speech_style
+    from koux.profile import off_style
 
     avoid_map = avoid or {}
     team_rules = (project.replacements if project else None) or {}
@@ -376,7 +376,7 @@ def gate_lint_items(
             if fixed != base:
                 suggested = fixed
                 parts.append("팀이 이전 커밋에서 반복해 바꿔 온 표현")
-        if team_style and speech_style(it.text) not in (None, team_style):
+        if off_style(it.text, team_style):
             parts.append(_STYLE_MISMATCH[team_style])
             suggested = ""  # 끝맺음은 에이전트가 고친다: 낱말만 바꾼 수정안을 그대로 쓰면 말투가 남는다
         if l3:

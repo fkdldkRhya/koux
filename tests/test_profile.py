@@ -211,3 +211,19 @@ def test_comment_concepts_rejects_code_noise_and_unbalanced_brackets(tmp_path):
     got = _extract_comment_concepts(tmp_path, cfg, ["권한", "외주처", "수주", "주소", "판넬", "공정"])
     assert got == {"판넬": "원판을 절단해 공정을 태우는 작업 단위(생산 기준)"}
 
+
+
+def test_nouns_ending_in_yo_are_not_haeyo():
+    """'필요'·'중요'는 명사다: 해요체로 읽으면 합쇼체 저장소에서 '재결재 필요'를 말투 위반으로 짚는다 (emma 훅 실행에서 본 오탐)."""
+    for t in ("재결재 필요", "확인 필요", "매우 중요", "주요", "개요", "소요"):
+        assert speech_style(t) is None, t
+    assert speech_style("필요해요") == "haeyo"
+
+
+def test_confirm_question_is_not_a_style_mismatch():
+    """'~할까요?'는 합쇼체 화면에서도 쓰는 확인 질문이다(끝맺음 축에서 따로 잰다): 말투 위반으로 짚지 않는다."""
+    from koux.profile import off_style
+
+    assert not off_style("{name}을(를) 삭제할까요?", "hapsho") and not off_style("덮어쓸까요", "hapsho")
+    assert off_style("저장에 실패했어요.", "hapsho") and off_style("삭제하시겠습니까?", "haeyo")
+    assert not off_style("저장했습니다.", "hapsho") and not off_style("저장", "hapsho") and not off_style("저장했어요", None)

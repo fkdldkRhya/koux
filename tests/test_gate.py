@@ -458,3 +458,13 @@ async def test_style_mismatch_left_unchanged_is_asked_again(settings, glossary):
     eng = Engine(FakeAdapter([same, same]), glossary, settings, gate=FakeGate({}))
     outs, _ = await eng.run([CopyItem(id="1", text="화면을 표시할 수 없어요")], Tone.B2B, overrides=over, use_cache=False)
     assert not outs[0].changed and outs[0].fallback_reason is None
+
+
+def test_lint_does_not_flag_confirm_questions_or_nouns_as_style():
+    from koux.gate import gate_lint_items
+    from koux.glossary import ProjectRules
+    from koux.types import CopyItem, Tone
+
+    items = [CopyItem(id="1", text="변경 전 값으로 되돌릴까요?"), CopyItem(id="2", text="재결재 필요"), CopyItem(id="3", text="저장에 실패했어요.")]
+    r = gate_lint_items(items, Tone.B2B, avoid={}, concepts={}, gate=None, threshold=0.7, request_id="x", project=ProjectRules(speech_style="hapsho"))
+    assert [i.id for i in r.issues] == ["3"]
