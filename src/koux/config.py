@@ -61,6 +61,7 @@ class Settings(BaseSettings):
     log_file: Path | None = None
 
     # 훅
+    hook_rewriter: Literal["agent", "local"] = "agent"  # agent: koux는 고칠 곳·팀 기준만 알려 주고 에이전트가 고친다(모델 호출 없음). local: 로컬/서버 모델이 수정안을 쓴다
     server_url: str | None = None
     client_key: str | None = None
     hook_timeout: float = 150  # 백그라운드 검수 작업 전체 기한(초). 종료 게이트(80초)보다 길게

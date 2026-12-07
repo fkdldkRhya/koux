@@ -30,6 +30,8 @@ class PendingIssue(BaseModel):
     baseline_count: int = 1
     delivered: bool = False
     advice: str | None = None
+    exact: bool = True  # False: 정확한 수정안 없음 — 에이전트가 팀 기준에 맞게 고친다
+    origin: str | None = None  # 에이전트가 고친 문구를 다시 짚었을 때, 처음 문구(뜻 비교 기준)
 
     @staticmethod
     def make_key(file: str, original: str) -> str:

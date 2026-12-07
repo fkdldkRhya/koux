@@ -11,7 +11,7 @@ import httpx
 
 from koux.config import Settings
 from koux.hooks.extract import count_open
-from koux.hooks.log import hook_log
+from koux.hooks.log import hook_log, usage_log
 from koux.hooks.refs import find_references
 from koux.hooks.state import PendingIssue, SessionState, text_hash
 from koux.projectcfg import load_project_config
@@ -63,6 +63,28 @@ async def _audit(items: list[dict], job: dict, settings: Settings, engine, timeo
     )
 
 
+def _detect(items: list[dict], job: dict, settings: Settings) -> AuditResult:
+    """에이전트 리라이터 모드: 모델 없이 규칙·팀 기준·게이트로 고칠 곳만 짚는다. 고치는 일은 에이전트가 한다."""
+    from koux.gate import gate_lint_items, load_gate
+    from koux.gate_store import onnx_runtime_status, resolve_gate_model
+    from koux.glossary import load_glossary, merge_glossary
+    from koux.teamgate import TeamGate, gate_path
+
+    glossary = merge_glossary(load_glossary(settings.glossary_path), job.get("overrides") or {})
+    gate = None
+    if settings.gate_enabled:
+        path, source = resolve_gate_model(settings)
+        if path is not None and not (source == "bundled" and not onnx_runtime_status()["ready"]):
+            gate = load_gate(path)
+    project = glossary.project
+    return gate_lint_items(
+        [CopyItem(**i) for i in items], Tone(job["tone"]),
+        avoid=project.avoid if project else {}, concepts=project.concepts if project else {},
+        gate=gate, threshold=settings.gate_threshold, project=project,
+        team_gate=TeamGate.load(gate_path(settings.home, Path(job["cwd"]))), team_threshold=settings.team_gate_threshold,
+    )
+
+
 def _cut_off(lock: tuple, job: dict) -> bool:
     with SessionState.locked(*lock) as st:
         j = st.jobs.get(job["job_id"])
@@ -105,8 +127,10 @@ def _resolved(st: SessionState, item: dict) -> bool:
     return h in st.passed or h in st.suggested or PendingIssue.make_key(item["file"], item["text"]) in st.pending
 
 
-def _apply(st: SessionState, root: Path, items: list[dict], result: AuditResult) -> set[str]:
+def _apply(st: SessionState, root: Path, items: list[dict], result: AuditResult, settings: Settings | None = None) -> set[str]:
     """배치 결과를 상태에 반영하고 검수하지 못한 id를 돌려준다."""
+    from koux.gate import NO_EXACT_FIX
+
     by_id = {i["id"]: i for i in items}
     issued = set()
     for iss in result.issues:
@@ -115,16 +139,20 @@ def _apply(st: SessionState, root: Path, items: list[dict], result: AuditResult)
             continue
         issued.add(iss.id)
         original = src["text"]
-        suggested = clean(iss.suggested, MAX_SUGGESTED)
+        exact = iss.suggested not in NO_EXACT_FIX
+        suggested = clean(iss.suggested, MAX_SUGGESTED) if exact else ""
         f = Path(src["file"])
         key = PendingIssue.make_key(str(f), original)
         st.pending[key] = PendingIssue(
             key=key, file=str(f), line=src.get("line") or 0, original=original, suggested=suggested,
             reason=clean(iss.reason, MAX_REASON), refs=find_references(root, original, exclude=f),
             baseline_count=max(1, count_open(f, original)),
-            advice=clean(iss.advice, MAX_SUGGESTED) if iss.advice else None,
+            advice=clean(iss.advice, MAX_SUGGESTED) if iss.advice else None, exact=exact,
         )
-        st.suggested.add(text_hash(suggested))
+        if exact:
+            st.suggested.add(text_hash(suggested))
+        if settings is not None:
+            usage_log(settings, root, event="flagged", file=str(f), text=original, reason=clean(iss.reason, MAX_REASON), suggested=suggested or None)
     failed = set(result.failed_ids) & set(by_id)
     for i in items:
         if i["id"] not in issued and i["id"] not in failed:
@@ -138,10 +166,16 @@ async def _run(job: dict, settings: Settings, engine, deadline: float) -> tuple[
     root = load_project_config(Path(job["cwd"])).root
     with SessionState.locked(*lock) as st:
         todo = [i for i in job["items"] if not _resolved(st, i)]
-    if engine is None and not settings.server_url and todo:
+    if engine is None and not settings.server_url and todo and settings.hook_rewriter != "agent":
         from koux.cli import build_engine
 
         engine = build_engine(settings, load_project_config(Path(job["cwd"])), quiet=True)
+    if settings.hook_rewriter == "agent" and engine is None:  # 모델을 부르지 않는다: 밀리초 단위
+        result = _detect(todo, job, settings) if todo else None
+        if result is not None:
+            with SessionState.locked(*lock) as st:
+                _apply(st, root, todo, result, settings)
+        return 0, None
     bs = max(1, settings.batch_size)
     unchecked, error, edits = 0, None, []
     for k in range(0, len(todo), bs):

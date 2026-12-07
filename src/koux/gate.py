@@ -301,6 +301,14 @@ _BYPASS_MESSAGES: dict[str, str] = {
 }
 
 
+NEEDS_REWRITE = "(검토 필요)"  # 정확한 수정안이 없다: 에이전트(또는 사람)가 팀 기준에 맞게 고친다
+NO_EXACT_FIX = frozenset({NEEDS_REWRITE, "(LLM 검토 권장)"})
+_STYLE_MISMATCH = {
+    "hapsho": "[team:말투] 이 저장소는 합쇼체(~합니다)인데 해요체로 끝나요. 뜻과 낱말은 그대로 두고 끝맺음만 고치세요",
+    "haeyo": "[team:말투] 이 저장소는 해요체(~해요)인데 합쇼체로 끝나요. 뜻과 낱말은 그대로 두고 끝맺음만 고치세요",
+}
+
+
 def gate_lint_items(
     items: Sequence,
     tone: Tone,
@@ -310,6 +318,9 @@ def gate_lint_items(
     gate: CopyGate | None = None,
     threshold: float = 0.70,
     request_id: str | None = None,
+    project=None,
+    team_gate=None,
+    team_threshold: float = 0.70,
 ) -> "AuditResult":
     """LLM 호출 없이 CPU만으로 Layer 3 규칙·금지어·계약 우회·Layer 4 ONNX 게이트 린트를 수행한다."""
     import uuid
@@ -317,7 +328,12 @@ def gate_lint_items(
     from koux.naturalness import detect_awkward, detect_ux_advisories
     from koux.types import AuditIssue, AuditResult, UxAdvice
 
+    from koux.history import apply_replacements
+    from koux.profile import speech_style
+
     avoid_map = avoid or {}
+    team_rules = (project.replacements if project else None) or {}
+    team_style = project.speech_style if project else None
     issues: list[AuditIssue] = []
     advisories: list[UxAdvice] = []
     to_score_idx: list[int] = []
@@ -353,16 +369,36 @@ def gate_lint_items(
                     parts.append(f"금지어 '{bad}' 사용 지양")
             if cur != it.text:
                 suggested = cur
+        if team_rules:
+            base = suggested or it.text
+            fixed = apply_replacements(base, team_rules)
+            if fixed != base:
+                suggested = fixed
+                parts.append("팀이 이전 커밋에서 반복해 바꿔 온 표현")
+        if team_style and speech_style(it.text) not in (None, team_style):
+            parts.append(_STYLE_MISMATCH[team_style])
+            suggested = ""  # 끝맺음은 에이전트가 고친다: 낱말만 바꾼 수정안을 그대로 쓰면 말투가 남는다
         if l3:
+            suggested = ""
             for m in l3[:3]:
                 parts.append(f"[{m.kind}] '{m.token}': {m.guidance}")
         if bypass:
+            suggested = ""
             parts.append(f"[{bypass}] {_BYPASS_MESSAGES.get(bypass, bypass)}")
 
         if parts:
-            reasons_by_idx[idx] = (suggested or "(검토 필요)", "; ".join(parts))
-        elif gate is not None:
+            reasons_by_idx[idx] = (suggested or NEEDS_REWRITE, "; ".join(parts))
+        else:
             to_score_idx.append(idx)
+
+    if team_gate is not None and to_score_idx:  # 이 팀이 고쳐 온 종류의 문구
+        rest: list[int] = []
+        for idx, sc in zip(to_score_idx, team_gate.score([items[i].text for i in to_score_idx])):
+            if sc >= team_threshold:
+                reasons_by_idx[idx] = (NEEDS_REWRITE, f"[team] 이 팀이 이전에 고쳐 온 문구와 비슷해요 (점수 {sc:.2f})")
+            else:
+                rest.append(idx)
+        to_score_idx = rest
 
     if gate is not None and to_score_idx:
         scores = gate.score_batch([(items[i].text, items[i].component_type.value) for i in to_score_idx])

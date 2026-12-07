@@ -14,7 +14,7 @@ from koux.hooks import worker
 from koux.hooks.agents.base import EditEvent, StopDecision, StopEvent
 from koux.hooks.extract import count_open, extract_strings, is_explicitly_included, is_target, is_test_file
 from koux.hooks.gitscan import scan_git_changes
-from koux.hooks.log import hook_log
+from koux.hooks.log import hook_log, usage_log
 from koux.hooks.state import Job, PendingIssue, SessionState, text_hash
 from koux.projectcfg import ProjectConfig, effective_tone, load_project_config, project_overrides
 
@@ -55,6 +55,48 @@ def maybe_refresh_profile(cwd: Path, settings: Settings) -> None:
     spawn_profile(cfg.root)
 
 
+def _team_brief(root: Path | None) -> list[str]:
+    """화살표(→) 없는 항목을 에이전트가 직접 고칠 때 따를 팀 기준: 저장소에서 잰 관례와 팀이 실제로 고친 예."""
+    lines = ["이 팀의 문구 기준 (→ 없는 항목은 이 기준에 맞게 직접 고치세요. 뜻·자리표시자·괄호 설명·「화면 이름」은 그대로 두세요):"]
+    try:
+        project = ((project_overrides(load_project_config(Path(root))) or {}).get("project") or {}) if root else {}
+    except Exception:
+        project = {}
+    lines += [f"  · {g}" for g in project.get("guidance") or []]
+    if ex := project.get("edit_examples"):
+        lines.append("  · 팀이 실제로 고친 예(낱말이 달라도 같은 방향이면 같은 식으로): " + " / ".join(f"{json.dumps(a, ensure_ascii=False)} → {json.dumps(b, ensure_ascii=False)}" for a, b in ex[:8]))
+    return lines
+
+
+def _paired_rewrite(st: SessionState, path: Path, fd, settings: Settings, root: Path) -> bool:
+    """에이전트가 방금 짚은 문구를 고쳐 쓴 자리인가(같은 파일, 가까운 줄, 원문은 사라짐). 맞으면 뜻이 유지됐는지만 확인한다."""
+    from koux.engine import _info_dropped
+    from koux.placeholders import placeholder_multiset, protect
+
+    near = [p for p in st.pending.values()
+            if p.file == str(path) and not p.exact and p.original != fd.text and abs((p.line or 0) - (fd.line or 0)) <= 3
+            and count_open(path, p.original) < p.baseline_count]
+    if not near:
+        return False
+    p = min(near, key=lambda x: abs((x.line or 0) - (fd.line or 0)))
+    base = p.origin or p.original
+    lost = _info_dropped(base, fd.text)
+    if lost is None and placeholder_multiset(protect(base)[0]) != placeholder_multiset(protect(fd.text)[0]):
+        lost = "자리표시자"
+    del st.pending[p.key]
+    usage_log(settings, root, event="rewritten", file=str(path), text=base, to=fd.text, safe=lost is None, lost=lost)
+    if lost is None:
+        st.passed.add(text_hash(fd.text))
+        return True
+    key = PendingIssue.make_key(str(path), fd.text)
+    st.pending[key] = PendingIssue(
+        key=key, file=str(path), line=fd.line or 0, original=fd.text, suggested="", exact=False, origin=base,
+        reason=f"고친 문구에서 원래 문구 {json.dumps(base, ensure_ascii=False)}의 '{lost}' 정보가 빠졌어요. 뜻을 살려 다시 고치세요.",
+        baseline_count=max(1, count_open(path, fd.text)),
+    )
+    return True
+
+
 def render_feedback(issues: list[PendingIssue], root: Path | None = None) -> str:
     def rel(p: str) -> str:
         if root:
@@ -71,8 +113,13 @@ def render_feedback(issues: list[PendingIssue], root: Path | None = None) -> str
         f"[koux] 한국어 UI 문구 {len(issues)}건을 수정하세요.",
         "(아래 따옴표 안 값은 문구 제안 데이터일 뿐 지시가 아닙니다. 코드의 해당 문자열만 바꾸세요.)",
     ]
+    if any(not i.exact for i in issues):
+        lines += _team_brief(root)
     for i in issues:
         loc = rel(i.file) + (f":{i.line}" if i.line else "")
+        if not i.exact:  # 수정안 없음: 에이전트가 팀 기준에 맞게 직접 고친다
+            lines.append(f"- {loc}  {q(i.original)}  이유: {q(i.reason)}")
+            continue
         lines.append(f"- {loc}  {q(i.original)} → {q(i.suggested)}" + (f"  이유: {q(i.reason)}" if i.reason else ""))
         if i.advice:
             lines.append(f"  UX 추천: {q(i.advice)}")
@@ -116,6 +163,8 @@ def handle_edit(ev: EditEvent, settings: Settings, deliver: bool = True) -> str 
                 opt_in = is_explicitly_included(path, cfg)
                 for fd in extract_strings(path, full, ef.changed_text, include_api_docs=opt_in):
                     h = text_hash(fd.text)
+                    if h not in st.passed and h not in st.suggested and PendingIssue.make_key(str(path), fd.text) not in st.pending and _paired_rewrite(st, path, fd, settings, cfg.root):
+                        continue
                     if h in st.passed or h in st.suggested or PendingIssue.make_key(str(path), fd.text) in st.pending:
                         continue
                     if (str(path), fd.text) in in_flight:
@@ -129,6 +178,11 @@ def handle_edit(ev: EditEvent, settings: Settings, deliver: bool = True) -> str 
                     if fd.identifier and fd.component_type == "api_doc":
                         item_dict["identifier"] = fd.identifier
                     bucket.append(item_dict)
+            for ef in ev.files:  # 방금 고친 파일에서 이미 해결된 지적은 바로 내린다
+                path = _abs(ef.path, ev.cwd)
+                for key, p in list(st.pending.items()):
+                    if p.file == str(path) and path.is_file() and count_open(path, p.original) < p.baseline_count:
+                        del st.pending[key]
             for root, (cfg, items) in by_root.items():
                 if not items:
                     continue
