@@ -1,9 +1,19 @@
 """OpenAI 호환 /chat/completions 백엔드 (Ollama, mlx_lm.server, vLLM, 클라우드 API)."""
 
+import re
+
 import httpx
 
 from koux.adapters.base import AdapterError, ModelAdapter
 from koux.config import Settings
+
+_THINKING_MODEL_HINTS = ("qwen3", "qwen-3", "qwq")
+_THINK_TAG_RE = re.compile(r"<think>.*?</think>\s*", re.DOTALL)
+
+
+def _is_thinking_model(model: str) -> bool:
+    low = model.lower()
+    return any(h in low for h in _THINKING_MODEL_HINTS)
 
 
 class OpenAICompatAdapter(ModelAdapter):
@@ -13,30 +23,44 @@ class OpenAICompatAdapter(ModelAdapter):
         self.model = settings.model
         self.name = f"openai_compat:{self.model}"
         self._json_mode_ok = True
+        self._reasoning_effort_ok = _is_thinking_model(self.model)
         headers = {"Authorization": f"Bearer {settings.api_base_key}"} if settings.api_base_key else {}
         self._client = httpx.AsyncClient(headers=headers, timeout=settings.request_timeout)
 
     async def generate(
         self, messages: list[dict], *, temperature: float, max_tokens: int, json_mode: bool = False
     ) -> str:
-        body = {"model": self.model, "messages": messages, "temperature": temperature, "max_tokens": max_tokens}
+        body: dict[str, object] = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        }
         if self.settings.seed is not None:
             body["seed"] = self.settings.seed
+        use_reasoning_off = self._reasoning_effort_ok
+        if use_reasoning_off:
+            body["reasoning_effort"] = "none"
         use_json = json_mode and self._json_mode_ok
         if use_json:
             body["response_format"] = {"type": "json_object"}
         try:
             r = await self._client.post(f"{self.base_url}/chat/completions", json=body)
+            if use_reasoning_off and 400 <= r.status_code < 500:
+                self._reasoning_effort_ok = False
+                body.pop("reasoning_effort", None)
+                r = await self._client.post(f"{self.base_url}/chat/completions", json=body)
             if use_json and 400 <= r.status_code < 500:
                 self._json_mode_ok = False
-                body.pop("response_format")
+                body.pop("response_format", None)
                 r = await self._client.post(f"{self.base_url}/chat/completions", json=body)
         except httpx.HTTPError as e:
             raise AdapterError(f"{type(e).__name__}: {e}") from e
         if r.status_code >= 400:
             raise AdapterError(f"HTTP {r.status_code}: {r.text[:200]}")
         try:
-            return r.json()["choices"][0]["message"]["content"] or ""
+            content = r.json()["choices"][0]["message"]["content"] or ""
+            return _THINK_TAG_RE.sub("", content).strip()
         except (ValueError, KeyError, IndexError) as e:
             raise AdapterError(f"응답 형식 오류: {r.text[:200]}") from e
 

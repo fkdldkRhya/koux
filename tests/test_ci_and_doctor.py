@@ -236,3 +236,30 @@ def test_cli_doctor_flags_corrupt_gate_model(tmp_path: Path, monkeypatch: pytest
     assert data["healthy"] is False
     gate_check = next(c for c in data["checks"] if c["name"] == "gate_model")
     assert gate_check["status"] == "error"
+
+
+async def test_openai_compat_disables_thinking_for_qwen3_only() -> None:
+    import httpx
+
+    from koux.adapters.openai_compat import OpenAICompatAdapter
+    from koux.config import Settings
+
+    seen_bodies: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        seen_bodies.append(body)
+        return httpx.Response(200, json={"choices": [{"message": {"content": "<think>plan</think>{\"ok\": true}"}}]})
+
+    qwen = OpenAICompatAdapter(Settings(model="qwen3:4b"))
+    qwen._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    out = await qwen.generate([{"role": "user", "content": "hi"}], temperature=0.0, max_tokens=64, json_mode=True)
+    await qwen.close()
+    assert seen_bodies[-1].get("reasoning_effort") == "none"
+    assert out == '{"ok": true}'
+
+    gemma = OpenAICompatAdapter(Settings(model="gemma3:12b"))
+    gemma._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    await gemma.generate([{"role": "user", "content": "hi"}], temperature=0.0, max_tokens=64)
+    await gemma.close()
+    assert "reasoning_effort" not in seen_bodies[-1]
