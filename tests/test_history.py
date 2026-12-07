@@ -96,3 +96,21 @@ def test_edit_examples_reach_the_prompt(glossary):
     over = project_overrides(ProjectConfig(root=".", auto=auto))
     user = build_messages([MaskedItem("1", "저장", ComponentType.BUTTON, None)], Tone.B2B, merge_glossary(glossary, over))[1]["content"]
     assert "'생산 중단을 풉니다.' → '생산 중단을 해제합니다.'" in user and "같은 방향" in user
+
+
+def test_particle_only_changes_are_not_word_rules(tmp_path):
+    """'숫자' → '숫자를'은 낱말을 바꾼 게 아니라 조사를 붙인 것이다: 규칙으로 삼으면 '숫자 입력'까지 고친다."""
+    before = ["숫자 저장", "숫자 입력", "숫자 확인", "값을 넣으세요", "이름을 넣으세요", "코드를 넣으세요"]
+    after = ["숫자를 저장", "숫자를 입력", "숫자를 확인", "값을 입력하세요", "이름을 입력하세요", "코드를 입력하세요"]
+    r = repo_with(tmp_path, before, after)
+    assert replacements(r, load_project_config(r)) == {"넣으세요": "입력하세요"}
+
+
+def test_punctuation_the_team_is_removing(tmp_path):
+    """많이 남아 있어도 팀이 지워 가는 문장부호(emma의 줄표: 지움 17 · 넣음 6)는 '일부러 쓰는 부호'가 아니다."""
+    from koux.history import punct_dropped
+
+    before = [f"값 {i} — 저장" for i in range(6)] + ["가 · 나", "다 라"]
+    after = [f"값 {i}: 저장" for i in range(6)] + ["가 나", "다 · 라"]
+    r = repo_with(tmp_path, before, after)
+    assert punct_dropped(r, load_project_config(r)) == ["—"]

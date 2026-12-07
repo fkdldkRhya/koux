@@ -90,9 +90,26 @@ def replacements(root: Path, cfg: ProjectConfig, rev: str = "HEAD", current: lis
     for (u, v), n in count.most_common():
         if n < MIN_USES:
             break
+        if u.startswith(v) or v.startswith(u):
+            continue  # 조사만 붙이거나 뗀 것: 낱말 교체가 아니다
         if len(_HANGUL.findall(u)) >= 2 and count[(v, u)] * 3 < n and remain[u] <= n and u not in rules:
             rules[u] = v
     return dict(list(rules.items())[:MAX_RULES])
+
+
+PUNCT_MARKS = ("「", "·", "—")
+MIN_PUNCT_DROPS = 5
+
+
+def punct_dropped(root: Path, cfg: ProjectConfig, rev: str = "HEAD") -> list[str]:
+    """팀이 지워 가는 문장부호: 고친 기록에서 5번 이상 지웠고, 지운 횟수가 넣은 횟수의 두 배 이상."""
+    pairs = edit_pairs(root, cfg, rev)
+    out = []
+    for m in PUNCT_MARKS:
+        gone, came = sum(m in a and m not in b for a, b in pairs), sum(m not in a and m in b for a, b in pairs)
+        if gone >= MIN_PUNCT_DROPS and gone >= 2 * came:
+            out.append("「」" if m == "「" else m)
+    return out
 
 
 def apply_replacements(text: str, rules: dict[str, str]) -> str:

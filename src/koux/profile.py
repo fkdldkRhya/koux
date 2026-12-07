@@ -401,9 +401,12 @@ async def build_profile(root: Path, cfg: ProjectConfig, engine, settings: Settin
         prof["words"] = words
     if ends := endings(texts):
         prof["endings"] = ends
+    from koux.history import edit_examples, punct_dropped, replacements
+
     if punct := punctuation_habits(texts):
-        prof["punct"] = punct
-    from koux.history import edit_examples, replacements
+        dropped = punct_dropped(root, cfg)  # 많이 남아 있어도 팀이 지워 가는 부호는 뺀다
+        if punct := {k: n for k, n in punct.items() if k not in dropped}:
+            prof["punct"] = punct
 
     if examples := edit_examples(root, cfg):
         prof["edit_examples"] = examples

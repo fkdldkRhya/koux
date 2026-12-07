@@ -97,7 +97,7 @@ def session_brief(cwd: Path) -> str | None:
     lines = _criteria(project)
     swaps = {**(project.get("replacements") or {}), **(project.get("avoid") or {})}
     if swaps:
-        lines.append("  · 이 팀이 쓰지 않는 낱말과 대신 쓰는 낱말: " + ", ".join(f"{_q(a, 40)} → {_q(b, 40)}" for a, b in list(swaps.items())[:30] if isinstance(a, str) and isinstance(b, str)))
+        lines.append("  · 이 팀이 바꿔 온 낱말(같은 뜻으로 쓸 때만 오른쪽 낱말로): " + ", ".join(f"{_q(a, 40)} → {_q(b, 40)}" for a, b in list(swaps.items())[:30] if isinstance(a, str) and isinstance(b, str)))
     if keep := [k for k in project.get("keep_punct") or [] if k in ("「」", "·", "—")]:
         lines.append(f"  · 이 팀은 문장부호 {' '.join(keep)} 를 일부러 쓴다(「」는 화면·버튼 이름). 지우거나 다른 부호로 바꾸지 않는다.")
     if not lines:

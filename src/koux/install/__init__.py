@@ -168,7 +168,7 @@ def _codex(base: Path, user: bool, server: str | None) -> list[str]:
     hooks = h.setdefault("hooks", {})
     hooks["PostToolUse"] = _merge_hook_groups(hooks.get("PostToolUse"), {"matcher": "apply_patch|Edit|Write", "hooks": [{**_cmd("codex", "post-edit"), "timeout": 10}]})
     hooks["Stop"] = _merge_hook_groups(hooks.get("Stop"), {"hooks": [{**_cmd("codex", "stop"), "timeout": 90}]})
-    hooks["SessionStart"] = _merge_hook_groups(hooks.get("SessionStart"), {"matcher": SESSION_SOURCES, "hooks": [{**_cmd("codex", "session-start"), "timeout": 10}]})
+    hooks["SessionStart"] = _merge_hook_groups(hooks.get("SessionStart"), {"matcher": SESSION_SOURCES, "hooks": [{**_cmd("codex", "session-start"), "timeout": 10, "additionalContextLimit": 5000}]})  # 기본 한도(약 2,500토큰)는 한글 4,000자에 모자랄 수 있다
     _write_json(hp, h)
     rules = Path.home() / ".codex" / "AGENTS.md" if user else base / "AGENTS.md"
     _write_rules(rules)
