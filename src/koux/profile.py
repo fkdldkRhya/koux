@@ -30,8 +30,12 @@ WORD_GROUPS: list[list[str]] = [
     ["회원가입", "가입하기"], ["설정", "환경설정"], ["검색", "찾기"], ["불러오기", "가져오기"], ["보내기", "전송"],
 ]
 MIN_WORD_USES = 5
-# 프로필은 화면 문구의 관례를 본다: 문서 목업·스크립트·도구·시드는 빼야 표본이 UI 쪽에 모인다 (훅 검수 대상에서는 빼지 않는다)
-PROFILE_SKIP_DIRS = {"docs", "doc", "scripts", "tools", "examples", "example", "fixtures", "mocks", "migrations", "seeds", "seed", ".storybook"}
+# 프로필은 화면 문구의 관례를 본다: 문서 목업·스크립트·도구·시드·에이전트/벤더는 빼야 표본이 UI 쪽에 모인다 (훅 검수 대상에서는 빼지 않는다)
+PROFILE_SKIP_DIRS = {
+    "docs", "doc", "scripts", "tools", "examples", "example", "fixtures", "mocks",
+    "migrations", "seeds", "seed", ".storybook", ".claude", ".cursor", ".codex",
+    ".agent", ".agents", "vendor", "deploy",
+}
 _WALK_SKIP_DIRS = frozenset({
     "node_modules", ".git", ".hg", ".svn", ".venv", "venv", "__pycache__", ".pytest_cache",
     "dist", "build", ".next", ".nuxt", ".output", ".cache", ".koux", ".private-data",
@@ -40,11 +44,21 @@ _WALK_SKIP_DIRS = frozenset({
 TERM_MIN_COUNT, TERM_MIN_FILES, TERM_POOL = 5, 3, 60
 _TOKEN = re.compile(r"[가-힣A-Za-z][가-힣A-Za-z0-9-]{1,11}")
 _PARTICLE = re.compile(r"(으로|에서|에게|까지|부터|이나|이랑|을|를|이|가|은|는|에|의|로|와|과|도|만)$")
-# 어느 서비스에나 나오는 UI 단어: 용어 후보에서 뺀다
+# 서술어·활용형·명사형 어미로 끝나는 일반 용언(도메인 명사 후보에서 제외)
+_PREDICATE_END = re.compile(
+    r"(습니다|습니까|십시오|하세요|주세요|세요|해요|예요|이에요|까요|나요|어요|아요|여요|"
+    r"합니다|됩니다|입니다|했습니다|됐습니다|되었습니다|바랍니다|"
+    r"않는다|는다|한다|된다|없다|있다|였다|었다|았다|"
+    r"않는|않은|않아|못한|못해|없음|있음|없습니다|있습니다|해주세요|"
+    r"입력해|선택해|확인해|진행해|시도해)$"
+)
+# 어느 서비스에나 나오는 UI·문법 단어: 용어 후보에서 뺀다
 _COMMON = set(
     "저장 확인 취소 삭제 수정 입력 선택 다시 시도 오류 목록 검색 등록 추가 닫기 완료 실패 성공 없습니다 있습니다 합니다 "
     "해요 했어요 주세요 하세요 사용 정보 내용 설정 변경 전체 항목 화면 페이지 버튼 이름 날짜 시간 상태 결과 처리 필요 "
-    "가능 불가 요청 확인해 주세요 잠시 후 이미 새로 다음 이전 보기 열기 불러오기 내보내기 업로드 다운로드 로그인 로그아웃".split()
+    "가능 불가 요청 확인해 주세요 잠시 후 이미 새로 다음 이전 보기 열기 불러오기 내보내기 업로드 다운로드 로그인 로그아웃 "
+    "없음 있음 없는 있는 다른 모든 같은 이상 이하 미만 초과 해당 관련 포함 제외 여부 경우 때문 통해 위해 대한 관한 "
+    "현재 최소 최대 기본 직접 먼저 계속 모두 각각 함께 아직 이후 찾을 있을 없을".split()
 )
 
 
@@ -109,14 +123,18 @@ def _files(root: Path) -> list[Path]:
         return found
 
 
-def _profile_target(p: Path, root: Path, cfg: ProjectConfig) -> bool:
-    if not p.is_file() or not is_target(p, cfg) or is_test_file(p, cfg.root):
-        return False
+def _in_skip_dir(p: Path, root: Path) -> bool:
     try:
         parts = p.relative_to(root).parts[:-1]
     except ValueError:
         parts = ()
-    return not any(d in PROFILE_SKIP_DIRS for d in parts)
+    return any(d in PROFILE_SKIP_DIRS for d in parts)
+
+
+def _profile_target(p: Path, root: Path, cfg: ProjectConfig) -> bool:
+    if not p.is_file() or not is_target(p, cfg) or is_test_file(p, cfg.root):
+        return False
+    return not _in_skip_dir(p, root)
 
 
 def collect_strings(root: Path, cfg: ProjectConfig) -> list[tuple[str, str]]:
@@ -146,24 +164,48 @@ def _occurrences(root: Path, cfg: ProjectConfig) -> list[tuple[str, str]]:
     return out
 
 
-def _tokens(text: str) -> list[str]:
-    toks = []
-    for t in _TOKEN.findall(text):
+def _token_spans(text: str) -> list[tuple[str, int, int]]:
+    out: list[tuple[str, int, int]] = []
+    for m in _TOKEN.finditer(text):
+        t = m.group(0)
         stripped = _PARTICLE.sub("", t) if re.match(r"[가-힣]", t) else t
-        toks.append(stripped if len(stripped) >= 2 else t)
-    return toks
+        tok = stripped if len(stripped) >= 2 else t
+        out.append((tok, m.start(), m.end()))
+    return out
 
 
-def _term_pool(occ: list[tuple[str, str]]) -> dict[str, tuple[int, int]]:
+def _tokens(text: str) -> list[str]:
+    return [tok for tok, _, _ in _token_spans(text)]
+
+
+def _is_non_term_word(w: str) -> bool:
+    return w in _COMMON or bool(_PREDICATE_END.search(w))
+
+
+def _term_pool(occ: list[tuple[str, str]], *, ignore: set[str] | None = None) -> dict[str, tuple[int, int]]:
     count, files = Counter(), defaultdict(set)
     for text, f in occ:
-        toks = _tokens(text)
-        for g in [*toks, *(f"{a} {b}" for a, b in zip(toks, toks[1:]))]:
+        spans = _token_spans(text)
+        grams = [tok for tok, _, _ in spans]
+        # 원문에서 공백으로만 바로 이어진 인접 토큰만 바이그램으로 묶는다("찾을 수 없습니다" → "찾을 없습니다" 방지)
+        for (a, _, end_a), (b, start_b, _) in zip(spans, spans[1:]):
+            gap = text[end_a:start_b]
+            if gap and gap.strip() == "":
+                grams.append(f"{a} {b}")
+        for g in grams:
             count[g] += 1
             files[g].add(f)
-    ok = {g: (n, len(files[g])) for g, n in count.items()
-          if n >= TERM_MIN_COUNT and len(files[g]) >= TERM_MIN_FILES and not set(g.split()) <= _COMMON and not g.isdigit()
-          and not any(re.fullmatch(r"[a-z0-9-]+", w) for w in g.split())}  # 소문자 영문은 코드(td, class)다
+    ignored = ignore or set()
+    ok = {
+        g: (n, len(files[g]))
+        for g, n in count.items()
+        if n >= TERM_MIN_COUNT
+        and len(files[g]) >= TERM_MIN_FILES
+        and g not in ignored
+        and not g.isdigit()
+        and not any(_is_non_term_word(w) for w in g.split())
+        and not any(re.fullmatch(r"[a-z0-9-]+", w) for w in g.split())  # 소문자 영문은 코드(td, class)다
+    }
     return dict(sorted(ok.items(), key=lambda kv: -kv[1][0])[:TERM_POOL])
 
 
@@ -189,9 +231,33 @@ def _sample(strings: list[tuple[str, str]], n: int) -> list[str]:
 
 
 _COMMENT_CONCEPT = re.compile(
-    r"(?://|\*)\s*([가-힣A-Za-z][가-힣A-Za-z0-9 _-]{1,20}?)\s*(?:→|=|—|:)\s*([^\n*/]{6,90})"
+    r"(?:^|\s)(?://|\*)\s*([가-힣A-Za-z][가-힣A-Za-z0-9 _-]{1,20}?)\s*(?:→|=|—|:)\s*([^\n]+)"
+)
+_CONCEPT_CODE_NOISE = re.compile(
+    r"[{};<>]|=>|!=|&&|\|\||\s[=+]\s|"
+    r"\b[A-Za-z_]\w*\.[A-Za-z_]\w*\b|"        # dotted code path: meta.status, a.b
+    r"\b[a-z]+_[a-z0-9_]+\b|"                 # snake_case identifier: shift_days
+    r"\b[a-z]+[A-Z][A-Za-z0-9]*\b|"           # camelCase identifier: orderLineId
+    r"\b[A-Z][a-z]+[A-Z][A-Za-z]*(?:Error|Exception|Dto|Props|State|Config|Service|Repo)\b|"
+    r"\b(?:null|undefined|true|false|NaN|TODO|FIXME|spec\s+\d)\b"
 )
 _README_BADGE = re.compile(r"^\s*(?:!\[|\[!\[|<img|<p|<div|```|---+|===+|\|)")
+
+
+def _balanced_brackets(s: str) -> bool:
+    pairs = (("(", ")"), ("[", "]"), ("「", "」"), ("『", "』"))
+    for left, right in pairs:
+        depth = 0
+        for ch in s:
+            if ch == left:
+                depth += 1
+            elif ch == right:
+                depth -= 1
+                if depth < 0:
+                    return False
+        if depth != 0:
+            return False
+    return True
 
 
 def _extract_product_summary(root: Path) -> str | None:
@@ -240,15 +306,17 @@ def _extract_product_summary(root: Path) -> str | None:
 
 
 def _extract_comment_concepts(root: Path, cfg: ProjectConfig, terms: list[str]) -> dict[str, str]:
-    """소스 주석의 `용어 = 설명` / `용어 → 설명` 패턴에서 도메인 개념 후보를 뽑는다."""
+    """소스 주석의 `용어 = 설명` / `용어 → 설명` 패턴에서 깔끔한 자연어 도메인 개념 후보만 보수적으로 뽑는다."""
     if not terms:
         return {}
-    term_set = set(terms)
+    root = Path(root)
+    ignore = set(cfg.ignore_terms)
+    term_set = {t for t in terms if t not in ignore}
     found: dict[str, str] = {}
-    for p in _files(Path(root)):
+    for p in _files(root):
         if p.suffix not in {".ts", ".tsx", ".js", ".jsx", ".vue", ".svelte", ".py", ".md"}:
             continue
-        if is_test_file(p, cfg.root):
+        if is_test_file(p, cfg.root) or _in_skip_dir(p, root):
             continue
         try:
             src = p.read_text(encoding="utf-8", errors="ignore")
@@ -256,11 +324,18 @@ def _extract_comment_concepts(root: Path, cfg: ProjectConfig, terms: list[str]) 
             continue
         for m in _COMMENT_CONCEPT.finditer(src):
             lhs = m.group(1).strip()
-            rhs = m.group(2).strip().rstrip(".,;")
-            if lhs in term_set and lhs not in found and re.search(r"[가-힣]", rhs) and not re.search(r"[{};<>]", rhs):
-                found[lhs] = rhs[:120]
-                if len(found) >= 12:
-                    return found
+            if lhs not in term_set or lhs in found:
+                continue
+            rhs = m.group(2).split("*/", 1)[0].strip().rstrip(".,;")
+            if not (6 <= len(rhs) <= 100):
+                continue
+            if len(re.findall(r"[가-힣]", rhs)) < 2:
+                continue
+            if not _balanced_brackets(rhs) or _CONCEPT_CODE_NOISE.search(rhs):
+                continue
+            found[lhs] = rhs
+            if len(found) >= 12:
+                return found
     return found
 
 
@@ -287,10 +362,12 @@ async def build_profile(root: Path, cfg: ProjectConfig, engine, settings: Settin
     if not judged:
         reasons = {(o.fallback_reason or "").split(":")[0] for o in outs}
         raise ProfileError("모델에 연결하지 못했어요" if "model_unavailable" in reasons else f"표본 검수에 모두 실패했어요 ({', '.join(sorted(reasons))})")
-    q = sum(not o.changed for o in judged) / len(judged) if judged else 0.0
+    clean_count = sum(not o.changed for o in judged)
+    sample_count = len(judged)
+    q = clean_count / sample_count if sample_count else 0.0
     quality = round(min(1.0, q / (1 - settings.profile_fp)), 2)
 
-    prof = {**head, "quality": quality}
+    prof = {**head, "quality": quality, "sample_clean": clean_count, "sample_total": sample_count}
     if product := _extract_product_summary(root):
         prof["product"] = product
     if style:
@@ -314,7 +391,8 @@ async def build_profile(root: Path, cfg: ProjectConfig, engine, settings: Settin
         prof["awkward"] = awkward
     if callable(progress):
         progress("Extracting domain terminology…")
-    term_candidates = await _pick_terms(engine, settings, _term_pool(_occurrences(root, cfg)))
+    pool = _term_pool(_occurrences(root, cfg), ignore=set(cfg.ignore_terms))
+    term_candidates = await _pick_terms(engine, settings, pool)
     prof["term_candidates"] = term_candidates
     if concepts := _extract_comment_concepts(root, cfg, [c["term"] for c in term_candidates]):
         prof["concepts"] = concepts
@@ -340,7 +418,7 @@ def main() -> None:
     """훅이 띄우는 백그라운드 갱신: python -m koux.profile <저장소>. 필요할 때만 auto 블록을 다시 쓴다."""
     import asyncio
 
-    from koux.cli import build_engine
+    from koux.cli import _RemoteProfileEngine, build_engine
     from koux.hooks.log import hook_log
 
     settings = Settings()
@@ -348,7 +426,12 @@ def main() -> None:
         cfg = load_project_config(Path(sys.argv[1]))
         if cfg.auto is None or not needs_refresh(cfg, len(collect_strings(cfg.root, cfg)), date.today()):
             return
-        prof = asyncio.run(build_profile(cfg.root, cfg, build_engine(settings, None, quiet=True), settings))
+        engine = (
+            _RemoteProfileEngine(settings.server_url, settings)
+            if settings.server_url
+            else build_engine(settings, None, quiet=True)
+        )
+        prof = asyncio.run(build_profile(cfg.root, cfg, engine, settings))
         write_auto_block(cfg.root / CONFIG_NAME, prof)
         hook_log(settings, f"profile refreshed {cfg.root} strings={prof['strings']}")
     except Exception as e:

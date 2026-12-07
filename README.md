@@ -15,7 +15,7 @@
   <img alt="License Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-8B5CF6" />
   <img alt="Unseen F1 0.907" src="https://img.shields.io/badge/unseen_F1-0.907-10B981" />
   <img alt="Holdout Overcorrection 0%" src="https://img.shields.io/badge/holdout_overcorrection-0%25-10B981" />
-  <img alt="Tests 500 passed" src="https://img.shields.io/badge/tests-500_passed-22C55E" />
+  <img alt="Tests 503 passed" src="https://img.shields.io/badge/tests-503_passed-22C55E" />
 </p>
 
 <p align="center">

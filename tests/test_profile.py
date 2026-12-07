@@ -170,3 +170,44 @@ async def test_profile_records_and_prints_awkward_counts(tmp_path, settings, glo
     assert "Awkward patterns (2):" in rendered
     assert "colloquial_adverb (1)" in rendered
     assert "ambiguous_adnominal (1)" in rendered
+    assert f"sample {p['sample_clean']}/{p['sample_total']} clean" in rendered
+
+
+def test_term_pool_filters_predicates_and_non_adjacent_bigrams():
+    from koux.profile import _term_pool
+
+    occ = [
+        ("원판 정보를 찾을 수 없습니다. 다시 입력하세요.", f"f{i % 3}.tsx")
+        for i in range(6)
+    ] + [
+        ("판넬이 등록되지 않습니다. 다른 수량 없음.", f"f{i % 3}.tsx")
+        for i in range(6)
+    ]
+    pool = _term_pool(occ)
+    assert "원판" in pool and "판넬" in pool
+    for bad in ("입력하세요", "않습니다", "없음", "다른", "찾을", "찾을 없습니다"):
+        assert bad not in pool
+
+
+def test_comment_concepts_rejects_code_noise_and_unbalanced_brackets(tmp_path):
+    from koux.profile import _extract_comment_concepts
+    from koux.projectcfg import ProjectConfig
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.ts").write_text(
+        "\n".join([
+            "// 권한: 지표마다 바탕 화면(kpi",
+            "// 외주처: outsourcerPartners.candidates(외주 역할) + proc",
+            "// 수주: 납기를 shift_days 만큼 미룬다",
+            "// 주소: 못 찾으면 null. AddressProviderError",
+            "// 판넬: 원판을 절단해 공정을 태우는 작업 단위(생산 기준)",
+        ]) + "\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "tools" / "skip.ts").write_text("// 공정: 도구 폴더의 주석은 제외해야 한다\n", encoding="utf-8")
+
+    cfg = ProjectConfig(root=tmp_path)
+    got = _extract_comment_concepts(tmp_path, cfg, ["권한", "외주처", "수주", "주소", "판넬", "공정"])
+    assert got == {"판넬": "원판을 절단해 공정을 태우는 작업 단위(생산 기준)"}
+

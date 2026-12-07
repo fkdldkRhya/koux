@@ -1045,11 +1045,20 @@ def _print_profile(con, prof: dict, root: Path) -> None:
         )
     for word, f in (prof.get("words") or {}).items():
         tbl.add_row("Word", escape(word), "", f"{f:.2f}", _stage(f))
+    awk = prof.get("awkward") or {}
+    sub_parts = [f"{prof['strings']:,} strings", f"quality {prof['quality']:.2f}"]
+    if prof.get("sample_total"):
+        clean = int(prof.get("sample_clean", 0))
+        total = int(prof["sample_total"])
+        sub_parts.append(f"sample {clean}/{total} clean ({round(100 * clean / total)}%)")
+    if awk and prof.get("strings"):
+        awk_total = sum(awk.values())
+        sub_parts.append(f"awkward {awk_total} ({100 * awk_total / prof['strings']:.1f}%)")
     con.print(
         Panel(
             tbl,
             title=_panel_title("#8B5CF6", "koux profile", escape(str(root))),
-            subtitle=f"[dim]{prof['strings']} strings · quality {prof['quality']:.2f}[/]",
+            subtitle=f"[dim]{' · '.join(sub_parts)}[/]",
             subtitle_align="left",
             title_align="left",
             box=box.ROUNDED,
@@ -1062,13 +1071,12 @@ def _print_profile(con, prof: dict, root: Path) -> None:
         con.print(f"[dim]Domain summary:[/] [#38BDF8]{escape(product)}[/]")
     terms = prof.get("term_candidates") or []
     if terms:
-        con.print("[dim]Protected term candidates:[/] " + ", ".join(f"{escape(c['term'])} ({c['files']}f·{c['count']}x)" for c in terms))
-        con.print("[dim]Move confirmed terms into `terms:` in .koux.yaml, or exclude via `ignore_terms:`.[/]")
+        con.print("[dim]Term candidates (suggestions):[/] " + ", ".join(f"{escape(c['term'])} ({c['files']}f·{c['count']}x)" for c in terms))
+        con.print("[dim]Not auto-enforced — copy confirmed domain terms into `terms:` in .koux.yaml.[/]")
     concepts = prof.get("concepts") or {}
     if concepts:
-        con.print("[dim]Extracted domain concepts:[/] " + "; ".join(f"{escape(k)}={escape(v)}" for k, v in list(concepts.items())[:8]))
-        con.print("[dim]Refine meanings in `concepts:` in .koux.yaml for sharper UX advisories.[/]")
-    awk = prof.get("awkward") or {}
+        con.print("[dim]Concept candidates (suggestions):[/] " + "; ".join(f"{escape(k)}={escape(v)}" for k, v in list(concepts.items())[:8]))
+        con.print("[dim]Not auto-injected — copy verified definitions into `concepts:` in .koux.yaml.[/]")
     if awk:
         detail = ", ".join(f"{k} ({v})" for k, v in sorted(awk.items(), key=lambda kv: -kv[1]))
         con.print(f"[dim]Awkward patterns ({sum(awk.values())}):[/] {detail}")

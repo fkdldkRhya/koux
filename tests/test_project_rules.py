@@ -98,9 +98,41 @@ def test_hook_job_carries_project_rules(tmp_path, settings, monkeypatch):
 
 
 def test_word_guidance_particle():
-    cfg = ProjectConfig(root=Path("."), auto={**auto(), "words": {"수정": 0.8, "업로드": 0.8}})
-    g = project_overrides(cfg)["project"]["guidance"]
-    assert any("'수정'이라는" in x for x in g) and any("'업로드'라는" in x for x in g)
+    # 단일 단어일 때는 받침에 맞는 조사('이라는'/'라는')를 쓰고, 여러 단어는 한 줄로 묶어 guidance[:8] 잘림을 막는다
+    single_a = project_overrides(ProjectConfig(root=Path("."), auto={**auto(), "words": {"수정": 0.8}}))["project"]["guidance"]
+    single_b = project_overrides(ProjectConfig(root=Path("."), auto={**auto(), "words": {"업로드": 0.8}}))["project"]["guidance"]
+    assert any("'수정'이라는" in x for x in single_a) and any("'업로드'라는" in x for x in single_b)
+    many_words = {w: 0.9 for w in ("삭제", "수정", "업로드", "다운로드", "로그인", "설정", "검색", "가져오기", "보내기")}
+    ends = {"question": {"value": "soft", "share": 1.0, "n": 20}, "request": {"value": "세요", "share": 0.99, "n": 50},
+            "sentence": {"value": "sentence", "share": 0.95, "n": 100}}
+    g = project_overrides(ProjectConfig(root=Path("."), auto={**auto(), "endings": ends, "words": many_words}))["project"]["guidance"]
+    text = "\n".join(g)
+    assert len(g) <= 8
+    assert all(f"'{w}'" in text for w in many_words)
+
+
+def test_auto_candidates_and_concepts_not_auto_injected():
+    cfg = ProjectConfig(
+        root=Path("."),
+        auto={
+            **auto(terms=["입력하세요", "않습니다", "공정"]),
+            "concepts": {"공정": "외주처(바꿈. null = 외주처 없음)"},
+        },
+    )
+    proj = project_overrides(cfg)["project"]
+    assert "terms" not in proj
+    assert "concepts" not in proj
+
+    cfg_confirmed = ProjectConfig(
+        root=Path("."),
+        terms=["공정", "판넬"],
+        concepts={"공정": "PCB 제조 단계"},
+        auto=cfg.auto,
+    )
+    proj2 = project_overrides(cfg_confirmed)["project"]
+    assert proj2["terms"] == ["공정", "판넬"]
+    assert proj2["concepts"] == {"공정": "PCB 제조 단계"}
+
 
 
 async def test_verify_keeps_edit_that_replaces_avoided_word(settings, glossary):

@@ -91,8 +91,10 @@ def project_overrides(cfg: ProjectConfig) -> dict | None:
     a = cfg.auto or {}
     ignore = set(cfg.ignore_terms)
     terms: list[str] = []
-    for t in [*cfg.terms, *(c.get("term") for c in a.get("term_candidates") or [] if isinstance(c, dict))]:
-        if isinstance(t, str) and t.strip() and t not in ignore and t not in terms and len(t) <= MAX_TERM_LEN:
+    # 미확정 auto.term_candidates는 강제 보호하지 않는다(일반 용언 혼입 시 정상 교정 차단 방지).
+    # 사람이 .koux.yaml 상단 `terms:`에 올린 확정 용어만 보호한다.
+    for t in cfg.terms:
+        if isinstance(t, str) and t.strip() and t.strip() not in ignore and t.strip() not in terms and len(t.strip()) <= MAX_TERM_LEN:
             terms.append(t.strip())
     guidance: list[str] = []
     samples: list[str] = []
@@ -106,17 +108,25 @@ def project_overrides(cfg: ProjectConfig) -> dict | None:
             guidance.append(f"이 프로젝트는 주로 {label}를 쓴다. 관례에 맞는 문구는 말투 때문에 고치지 않는다.")
     if (a.get("strings") or 0) >= MIN_STRINGS and not a.get("insufficient"):
         guidance += _ending_guidance(a)
-        for word, f in (a.get("words") or {}).items():
-            if isinstance(f, (int, float)) and f >= FOLLOW_WEAK:
-                guidance.append(f"이 프로젝트는 '{word}'{_ira(word)}는 단어를 쓴다. 같은 뜻의 다른 단어로 바꾸지 않는다.")
+        preferred_words = [
+            word for word, f in (a.get("words") or {}).items()
+            if isinstance(word, str) and word.strip() and isinstance(f, (int, float)) and f >= FOLLOW_WEAK
+        ]
+        if len(preferred_words) == 1:
+            w = preferred_words[0]
+            guidance.append(f"이 프로젝트는 '{w}'{_ira(w)}는 단어를 쓴다. 같은 뜻의 다른 단어로 바꾸지 않는다.")
+        elif len(preferred_words) > 1:
+            joined = "·".join(f"'{w}'" for w in preferred_words)
+            guidance.append(f"이 프로젝트는 {joined} 단어를 우선 쓴다. 같은 뜻의 다른 단어로 바꾸지 않는다.")
     product = (cfg.product or "").strip() or (a.get("product") if isinstance(a.get("product"), str) else None)
     if product:
         product = product.strip()[:160]
+    # auto.concepts는 코드 주석 기반 제안용이므로 프롬프트에 자동 주입하지 않고,
+    # 사람이 .koux.yaml 상단 `concepts:`에 확정한 정의만 주입한다.
     concepts: dict[str, str] = {}
-    for src_concepts in (a.get("concepts") if isinstance(a.get("concepts"), dict) else {}, cfg.concepts):
-        for k, v in src_concepts.items():
-            if isinstance(k, str) and isinstance(v, str) and k.strip() and v.strip() and k.strip() not in ignore:
-                concepts[k.strip()[:MAX_TERM_LEN]] = v.strip()[:160]
+    for k, v in cfg.concepts.items():
+        if isinstance(k, str) and isinstance(v, str) and k.strip() and v.strip() and k.strip() not in ignore:
+            concepts[k.strip()[:MAX_TERM_LEN]] = v.strip()[:160]
     project = {k: v for k, v in {
         "product": product,
         "terms": terms[:MAX_TERMS],
