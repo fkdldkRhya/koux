@@ -78,22 +78,43 @@ def build_server(settings: Settings, engine: Engine) -> FastMCP:
         context: str | None = None,
         glossary_overrides: dict | None = None,
         advise: bool = False,
+        include_reason: bool | None = None,
     ) -> PolishResult:
         """한국어 UI 문구 하나를 컴포넌트 역할과 톤에 맞게 윤문한다. 이미 자연스러우면 changed=false."""
         err = check_limits([CopyItem(id="1", text=text)], settings, glossary_overrides)
         if err:
             raise ToolError(err)
-        return await engine.polish(text, component_type, tone or settings.default_tone, context, overrides=glossary_overrides, client=_client(), advise=advise)
+        return await engine.polish(
+            text,
+            component_type,
+            tone or settings.default_tone,
+            context,
+            overrides=glossary_overrides,
+            client=_client(),
+            advise=advise,
+            include_reason=include_reason,
+        )
 
     @mcp.tool
     async def audit_ui_copies(
-        items: list[CopyItem], tone: Tone | None = None, glossary_overrides: dict | None = None, advise: bool = False
+        items: list[CopyItem],
+        tone: Tone | None = None,
+        glossary_overrides: dict | None = None,
+        advise: bool = False,
+        include_reason: bool | None = None,
     ) -> AuditResult:
         """여러 한국어 UI 문구를 한 번에 검수하고, 수정이 필요한 항목만 issues로 돌려준다."""
         err = check_limits(items, settings, glossary_overrides)
         if err:
             raise ToolError(err)
-        return await engine.audit(items, tone or settings.default_tone, overrides=glossary_overrides, client=_client(), advise=advise)
+        return await engine.audit(
+            items,
+            tone or settings.default_tone,
+            overrides=glossary_overrides,
+            client=_client(),
+            advise=advise,
+            include_reason=include_reason,
+        )
 
     @mcp.tool
     async def get_ux_guidelines() -> dict:

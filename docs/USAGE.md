@@ -66,7 +66,7 @@ mkdir -p .koux-data
 docker compose build
 docker compose run --rm \
   -e HF_TOKEN="hf_여기에_읽기전용_토큰" \
-  koux koux gate install hf://fkdldkrhya/koux-gate-encoder-v6
+  koux gate install hf://fkdldkrhya/koux-gate-encoder-v6
 ```
 > 게이트는 `./.koux-data/models/active`에 영구 저장되므로, 이후 컨테이너를 재시작할 때는 `HF_TOKEN`을 넘길 필요가 없습니다.
 

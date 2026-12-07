@@ -151,7 +151,8 @@ def build_verify_messages(edits: list[tuple[MaskedItem, str, str]], tone: Tone, 
     for i, p, why in edits:
         c = _compact_context(i.context, exclude=i.text)
         review.append({
-            "id": i.id, "component_type": i.component_type.value, "original": i.text, "polished": p, "reason": why,
+            "id": i.id, "component_type": i.component_type.value, "original": i.text, "polished": p,
+            **({"reason": why} if why else {}),
             **({"identifier": i.identifier} if i.identifier else {}),
             **({"context": c} if c else {}),
         })
@@ -201,6 +202,8 @@ def build_messages(
     glossary: Glossary,
     repair_notes: dict[str, str] | None = None,
     max_examples: int = 4,
+    *,
+    include_reason: bool = True,
 ) -> list[dict]:
     system = _system(glossary)
     payload = []
@@ -221,5 +224,9 @@ def build_messages(
         examples_block=_examples_block(glossary, items, tone, max_examples),
         repair_block=repair, items_json=json.dumps(payload, ensure_ascii=False),
     )
+    reason_note = "" if include_reason else '출력 형식: reason 키를 생략하고 {"items": [{"id": "...", "polished": "..."}]}만 출력하세요.\n\n'
     all_api_doc = bool(items) and all(i.component_type == ComponentType.API_DOC for i in items)
-    return [{"role": "system", "content": system}, {"role": "user", "content": _project_block(glossary, api_doc_only=all_api_doc) + _extra_guidance_block(glossary, items) + user}]
+    return [
+        {"role": "system", "content": system},
+        {"role": "user", "content": _project_block(glossary, api_doc_only=all_api_doc) + _extra_guidance_block(glossary, items) + reason_note + user},
+    ]

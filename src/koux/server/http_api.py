@@ -22,6 +22,7 @@ class AuditRequest(BaseModel):
     tone: Tone | None = None
     glossary_overrides: dict | None = None
     advise: bool = False
+    include_reason: bool | None = None
 
 
 class PolishRequest(BaseModel):
@@ -31,6 +32,7 @@ class PolishRequest(BaseModel):
     context: str | None = None
     glossary_overrides: dict | None = None
     advise: bool = False
+    include_reason: bool | None = None
 
 
 def register_http_routes(mcp: FastMCP, engine: Engine, settings: Settings, limiter: RateLimiter) -> None:
@@ -78,6 +80,7 @@ def register_http_routes(mcp: FastMCP, engine: Engine, settings: Settings, limit
             overrides=body.glossary_overrides,
             client=client,
             advise=body.advise,
+            include_reason=body.include_reason,
         )
         return JSONResponse(result.model_dump())
 
@@ -108,6 +111,7 @@ def register_http_routes(mcp: FastMCP, engine: Engine, settings: Settings, limit
             overrides=body.glossary_overrides,
             client=client,
             advise=body.advise,
+            include_reason=body.include_reason,
         )
         return JSONResponse(result.model_dump())
 

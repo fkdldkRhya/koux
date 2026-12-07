@@ -242,3 +242,93 @@ async def test_engine_result_cache_hits_and_respects_overrides(engine_with):
     _, tr = await eng.run([CopyItem(id="1", text="이 줄을 뺍니다", component_type=ComponentType.BUTTON)], Tone.FRIENDLY, use_cache=False)
     assert len(eng.adapter.calls) == 3
     assert not any(s.name == "cache" for s in tr.steps)
+
+
+async def test_engine_include_reason_false_omits_reason_and_shares_system_prompt(engine_with):
+    one = resp(("1", "button", True, "줄 삭제", "명사형"))
+    eng = engine_with([one, one])
+    r_on = await eng.polish("이 줄을 뺍니다", ComponentType.BUTTON, Tone.FRIENDLY, include_reason=True)
+    r_off = await eng.polish("이 줄을 뺍니다", ComponentType.BUTTON, Tone.FRIENDLY, include_reason=False)
+
+    assert r_on.polished == "줄 삭제" and r_on.reason == "명사형"
+    assert r_off.polished == "줄 삭제" and r_off.reason == ""
+    assert len(eng.adapter.calls) == 2
+
+    # Both calls must share the exact same static system prompt so KV prefix caching hits.
+    sys_on = eng.adapter.calls[0][0]["content"]
+    sys_off = eng.adapter.calls[1][0]["content"]
+    assert sys_on == sys_off
+    assert "reason 키를 생략" not in eng.adapter.calls[0][1]["content"]
+    assert "reason 키를 생략" in eng.adapter.calls[1][1]["content"]
+
+
+async def test_engine_coalesces_concurrent_requests_and_deduplicates(settings, glossary):
+    import asyncio
+    from fakes import replacer
+
+    mapping = {
+        "이 줄을 뺍니다": ("줄 삭제", "명사형"),
+        "저장하시겠습니까?": ("저장할까요?", "해요체"),
+        "접근 권한이 부족합니다.": ("권한이 없어요.", "해요체"),
+        "작업을 완료하였습니다.": ("작업을 완료했어요.", "해요체"),
+    }
+    adapter = FakeAdapter(replacer(mapping))
+    eng = Engine(adapter, glossary, settings)
+
+    # 5 concurrent calls (including 1 duplicate text), all with internal id="1"
+    results = await asyncio.gather(
+        eng.polish("이 줄을 뺍니다", ComponentType.BUTTON, Tone.FRIENDLY),
+        eng.polish("저장하시겠습니까?", ComponentType.MODAL_TITLE, Tone.FRIENDLY),
+        eng.polish("이 줄을 뺍니다", ComponentType.BUTTON, Tone.FRIENDLY),
+        eng.polish("접근 권한이 부족합니다.", ComponentType.ERROR, Tone.FRIENDLY),
+        eng.polish("작업을 완료하였습니다.", ComponentType.TOAST, Tone.FRIENDLY),
+    )
+
+    assert [r.polished for r in results] == ["줄 삭제", "저장할까요?", "줄 삭제", "권한이 없어요.", "작업을 완료했어요."]
+    assert len(adapter.calls) == 1
+    # Duplicate "이 줄을 뺍니다" was deduplicated so only 4 items were sent to the LLM
+    user_msg = adapter.calls[0][1]["content"]
+    assert user_msg.count("이 줄을 뺍니다") == 1
+
+
+async def test_engine_coalescing_isolates_tones_and_queues_while_serial_busy(settings, glossary):
+    import asyncio
+    from fakes import replacer
+
+    mapping = {
+        "이 줄을 뺍니다": ("줄 삭제", "명사형"),
+        "저장하시겠습니까?": ("저장할까요?", "해요체"),
+        "접근 권한이 부족합니다.": ("권한이 없어요.", "해요체"),
+        "작업을 완료하였습니다.": ("작업을 완료했어요.", "해요체"),
+    }
+
+    class SlowSerialAdapter(FakeAdapter):
+        serial = True
+
+        async def generate(self, messages, *, temperature, max_tokens, json_mode=False):
+            await asyncio.sleep(0.05)
+            return await super().generate(messages, temperature=temperature, max_tokens=max_tokens, json_mode=json_mode)
+
+    adapter = SlowSerialAdapter(replacer(mapping))
+    eng = Engine(adapter, glossary, settings.model_copy(update={"coalesce_wait_ms": 10}))
+
+    # Start request 1; while GPU slot is busy, send requests 2, 3, 4 -> they must coalesce into ONE 2nd batch.
+    t1 = asyncio.create_task(eng.polish("이 줄을 뺍니다", ComponentType.BUTTON, Tone.FRIENDLY))
+    await asyncio.sleep(0.025)
+    r2, r3, r4 = await asyncio.gather(
+        eng.polish("저장하시겠습니까?", ComponentType.MODAL_TITLE, Tone.FRIENDLY),
+        eng.polish("접근 권한이 부족합니다.", ComponentType.ERROR, Tone.FRIENDLY),
+        eng.polish("작업을 완료하였습니다.", ComponentType.TOAST, Tone.FRIENDLY),
+    )
+    r1 = await t1
+    assert [r.polished for r in (r1, r2, r3, r4)] == ["줄 삭제", "저장할까요?", "권한이 없어요.", "작업을 완료했어요."]
+    assert len(adapter.calls) == 2
+
+    # Different tones never mix into the same batch
+    eng.clear_cache()
+    adapter.calls.clear()
+    await asyncio.gather(
+        eng.polish("이 줄을 뺍니다", ComponentType.BUTTON, Tone.FRIENDLY),
+        eng.polish("저장하시겠습니까?", ComponentType.MODAL_TITLE, Tone.B2B),
+    )
+    assert len(adapter.calls) == 2

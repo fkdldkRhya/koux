@@ -16,7 +16,7 @@ from koux.jsonparse import extract_json
 from koux.naturalness import detect_awkward, detect_ux_advisories, format_hint
 from koux.placeholders import placeholder_multiset, protect, restore
 from koux.prompt import MaskedItem, _prefers_sentence, _system, build_advise_messages, build_messages, build_verify_messages
-from koux.trace import Trace, summarize_trace
+from koux.trace import StepRecord, Trace, summarize_trace
 from koux.types import AuditIssue, AuditResult, ComponentType, CopyItem, ItemOutcome, PolishResult, Tone, UxAdvice
 
 _HANGUL = re.compile(r"[가-힣]")
@@ -301,6 +301,15 @@ class _Work:
         )
 
 
+class _CoalesceTicket:
+    __slots__ = ("work", "trace", "future")
+
+    def __init__(self, work: _Work, trace: Trace, future: asyncio.Future) -> None:
+        self.work = work
+        self.trace = trace
+        self.future = future
+
+
 class Engine:
     def __init__(
         self,
@@ -315,9 +324,16 @@ class Engine:
         self.settings = settings
         self.recorder = recorder
         self.gate = gate
-        self._sem = asyncio.Semaphore(settings.max_concurrency)
+        eff_conc = 1 if getattr(adapter, "serial", False) else max(1, settings.max_concurrency)
+        self._sem = asyncio.Semaphore(eff_conc)
         self._cache_max = max(0, int(getattr(settings, "result_cache_size", 0) or 0))
         self._cache: OrderedDict[tuple, tuple[str, bool, str, str | None, str | None]] = OrderedDict()
+        self._coalesce_wait_ms = max(0, int(getattr(settings, "coalesce_wait_ms", 0) or 0))
+        self._coalesce_max_batch = max(1, int(getattr(settings, "coalesce_max_batch", 8) or 8), settings.batch_size)
+        self._coalesce_loop: asyncio.AbstractEventLoop | None = None
+        self._coalesce_queues: dict[tuple, list[_CoalesceTicket]] = {}
+        self._coalesce_events: dict[tuple, asyncio.Event] = {}
+        self._coalesce_flushers: dict[tuple, asyncio.Task] = {}
 
     def clear_cache(self) -> None:
         self._cache.clear()
@@ -354,6 +370,7 @@ class Engine:
         tone: Tone,
         verify: bool,
         advise: bool,
+        include_reason: bool,
         gate_thr: float | None,
         glossary_fp: str,
     ) -> tuple:
@@ -365,9 +382,159 @@ class Engine:
             tone.value,
             verify,
             advise,
+            include_reason,
             gate_thr,
             glossary_fp,
         )
+
+    def _ensure_coalesce_state(self) -> asyncio.AbstractEventLoop:
+        loop = asyncio.get_running_loop()
+        if self._coalesce_loop is not loop:
+            self._coalesce_loop = loop
+            self._coalesce_queues = {}
+            self._coalesce_events = {}
+            self._coalesce_flushers = {}
+        return loop
+
+    async def _submit_coalesced(
+        self,
+        todo: list[_Work],
+        tone: Tone,
+        glossary: Glossary,
+        glossary_fp: str,
+        trace: Trace,
+        verify: bool,
+        include_reason: bool,
+    ) -> None:
+        loop = self._ensure_coalesce_state()
+        bucket_key = (tone.value, verify, include_reason, glossary_fp)
+        queue = self._coalesce_queues.setdefault(bucket_key, [])
+        event = self._coalesce_events.setdefault(bucket_key, asyncio.Event())
+        tickets = [_CoalesceTicket(w, trace, loop.create_future()) for w in todo]
+        queue.extend(tickets)
+        if len(queue) >= self._coalesce_max_batch:
+            event.set()
+        flusher = self._coalesce_flushers.get(bucket_key)
+        if flusher is None or flusher.done():
+            self._coalesce_flushers[bucket_key] = loop.create_task(
+                self._flush_bucket(bucket_key, tone, glossary, verify, include_reason)
+            )
+        await asyncio.gather(*(t.future for t in tickets))
+
+    async def _flush_bucket(
+        self,
+        bucket_key: tuple,
+        tone: Tone,
+        glossary: Glossary,
+        verify: bool,
+        include_reason: bool,
+    ) -> None:
+        queue = self._coalesce_queues.get(bucket_key)
+        event = self._coalesce_events.get(bucket_key)
+        if queue is None or event is None:
+            return
+        max_batch = self._coalesce_max_batch
+        wait_s = self._coalesce_wait_ms / 1000.0
+        try:
+            while queue:
+                # Idle server: short burst window so simultaneous requests coalesce.
+                # Busy server: skip sleep and let requests pile up while waiting on self._sem.
+                if wait_s > 0 and len(queue) < max_batch and not self._sem.locked():
+                    event.clear()
+                    try:
+                        await asyncio.wait_for(event.wait(), timeout=wait_s)
+                    except asyncio.TimeoutError:
+                        pass
+                async with self._sem:
+                    if not queue:
+                        break
+                    batch_tickets = queue[:max_batch]
+                    del queue[:max_batch]
+                    try:
+                        await self._execute_coalesced_batch(
+                            batch_tickets, tone, glossary, verify, include_reason
+                        )
+                    except Exception as exc:  # pragma: no cover - defensive guard against hanging futures
+                        for t in batch_tickets:
+                            if t.work.outcome is None:
+                                t.work.fallback(f"coalesce_error: {exc}")
+                    finally:
+                        for t in batch_tickets:
+                            if not t.future.done():
+                                t.future.set_result(None)
+        finally:
+            if self._coalesce_flushers.get(bucket_key) is asyncio.current_task():
+                self._coalesce_flushers.pop(bucket_key, None)
+            if queue:
+                loop = asyncio.get_running_loop()
+                self._coalesce_flushers[bucket_key] = loop.create_task(
+                    self._flush_bucket(bucket_key, tone, glossary, verify, include_reason)
+                )
+
+    async def _execute_coalesced_batch(
+        self,
+        tickets: list[_CoalesceTicket],
+        tone: Tone,
+        glossary: Glossary,
+        verify: bool,
+        include_reason: bool,
+    ) -> None:
+        # Single-caller batch with no duplicate work: run directly on the caller's Trace with zero copying.
+        caller_traces: list[Trace] = []
+        seen_trace_ids: set[int] = set()
+        for t in tickets:
+            tid = id(t.trace)
+            if tid not in seen_trace_ids:
+                seen_trace_ids.add(tid)
+                caller_traces.append(t.trace)
+
+        if len(caller_traces) == 1:
+            works = [t.work for t in tickets]
+            await self._run_batch(
+                works, tone, glossary, caller_traces[0], verify, include_reason=include_reason, acquire_sem=False
+            )
+            return
+
+        # Deduplicate identical items across concurrent callers and avoid ID collisions.
+        groups: OrderedDict[tuple, list[_CoalesceTicket]] = OrderedDict()
+        for t in tickets:
+            it = t.work.item
+            dedup_key = (it.text, it.component_type.value, it.context or "", it.identifier or "")
+            groups.setdefault(dedup_key, []).append(t)
+
+        rep_works: list[_Work] = []
+        rep_groups: list[list[_CoalesceTicket]] = []
+        used_ids: set[str] = set()
+        for idx, grp in enumerate(groups.values()):
+            src_item = grp[0].work.item
+            rep_id = src_item.id if src_item.id not in used_ids else f"c{idx}"
+            while rep_id in used_ids:
+                rep_id = f"c{idx}_{len(used_ids)}"
+            used_ids.add(rep_id)
+            rep_item = src_item if rep_id == src_item.id else src_item.model_copy(update={"id": rep_id})
+            rep_works.append(_Work(rep_item))
+            rep_groups.append(grp)
+
+        batch_trace = Trace(client="coalesced", tool="batch")
+        await self._run_batch(
+            rep_works, tone, glossary, batch_trace, verify, include_reason=include_reason, acquire_sem=False
+        )
+
+        for rep, grp in zip(rep_works, rep_groups):
+            out = rep.outcome
+            for t in grp:
+                if out is not None:
+                    t.work.outcome = out.model_copy(update={"id": t.work.item.id})
+                else:
+                    t.work.fallback("missing_outcome")
+
+        batch_size = len(tickets)
+        for tr in caller_traces:
+            for s in batch_trace.steps:
+                data = dict(s.data)
+                if s.name == "call":
+                    data["coalesced"] = batch_size
+                tr.steps.append(StepRecord(s.name, s.ms, data))
 
     def _apply_gate(
         self, todo: list["_Work"], tone: Tone, glossary: Glossary, trace: Trace, threshold: float
@@ -425,14 +592,15 @@ class Engine:
     async def run(
         self, items: list[CopyItem], tone: Tone, *, overrides: dict | None = None, client: str = "local", tool: str = "audit",
         verify: bool | None = None, advise: bool = False, gate_threshold: float | None = None,
-        use_cache: bool = True,
+        include_reason: bool | None = None, use_cache: bool = True, coalesce: bool = True,
     ) -> tuple[list[ItemOutcome], Trace]:
         trace = Trace(client=client, tool=tool)
         glossary = merge_glossary(self.glossary, overrides or {})
         verify = self.settings.verify if verify is None else verify
+        eff_reason = self.settings.include_reason if include_reason is None else include_reason
         eff_thr = (self.settings.gate_threshold if gate_threshold is None else gate_threshold) if self.gate is not None else None
         cache_active = use_cache and self._cache_max > 0
-        g_fp = self._glossary_fp(glossary) if cache_active else ""
+        g_fp = self._glossary_fp(glossary)
 
         with trace.step("normalize") as d:
             works = [_Work(i) for i in items]
@@ -450,7 +618,7 @@ class Engine:
             misses: list[_Work] = []
             with trace.step("cache") as d:
                 for w in todo:
-                    key = self._cache_key(w.item, tone, verify, advise, eff_thr, g_fp)
+                    key = self._cache_key(w.item, tone, verify, advise, eff_reason, eff_thr, g_fp)
                     hit = self._cache.get(key)
                     if hit is not None:
                         self._cache.move_to_end(key)
@@ -474,8 +642,14 @@ class Engine:
         if self.gate is not None and todo:
             todo = self._apply_gate(todo, tone, glossary, trace, eff_thr)
         bs = max(1, self.settings.batch_size)
-        batches = [todo[i : i + bs] for i in range(0, len(todo), bs)]
-        await asyncio.gather(*(self._run_batch(b, tone, glossary, trace, verify) for b in batches))
+        if todo:
+            if coalesce and self._coalesce_wait_ms > 0 and len(todo) < bs:
+                await self._submit_coalesced(todo, tone, glossary, g_fp, trace, verify, eff_reason)
+            else:
+                batches = [todo[i : i + bs] for i in range(0, len(todo), bs)]
+                await asyncio.gather(
+                    *(self._run_batch(b, tone, glossary, trace, verify, include_reason=eff_reason) for b in batches)
+                )
         concepts = glossary.project.concepts if glossary.project else None
         flagged_for_llm: list[tuple[_Work, list]] = []
         for w in works:
@@ -565,10 +739,22 @@ class Engine:
                     continue
                 w.outcome.advice = f"{restored}" + (f" ({why})" if why else "")
 
-    async def _run_batch(self, batch: list["_Work"], tone: Tone, glossary: Glossary, trace: Trace, verify: bool) -> None:
-        await self._audit_batch(batch, tone, glossary, trace)
+    async def _run_batch(
+        self,
+        batch: list["_Work"],
+        tone: Tone,
+        glossary: Glossary,
+        trace: Trace,
+        verify: bool,
+        *,
+        include_reason: bool = True,
+        acquire_sem: bool = True,
+    ) -> None:
+        await self._audit_batch(
+            batch, tone, glossary, trace, include_reason=include_reason, acquire_sem=acquire_sem
+        )
         if verify:
-            await self._verify(batch, tone, glossary, trace)
+            await self._verify(batch, tone, glossary, trace, acquire_sem=acquire_sem)
 
     async def verify_edits(
         self, edits: list[tuple[CopyItem, str, str]], tone: Tone, *, overrides: dict | None = None, client: str = "local"
@@ -583,7 +769,9 @@ class Engine:
         await self._verify(works, tone, merge_glossary(self.glossary, overrides or {}), trace)
         return [w.item.id for w in works if not w.outcome.changed]
 
-    async def _verify(self, batch: list["_Work"], tone: Tone, glossary: Glossary, trace: Trace) -> None:
+    async def _verify(
+        self, batch: list["_Work"], tone: Tone, glossary: Glossary, trace: Trace, *, acquire_sem: bool = True
+    ) -> None:
         """바뀐 문구만 다시 물어 취향 수정을 원문으로 되돌린다. 실패하면 수정안을 그대로 둔다(놓침 쪽으로 무너지지 않게)."""
         changed = [w for w in batch if w.outcome and w.outcome.changed]
         if not changed:
@@ -598,7 +786,16 @@ class Engine:
         ]
         messages = build_verify_messages(edits, tone, glossary)
         try:
-            async with self._sem:
+            if acquire_sem:
+                async with self._sem:
+                    with trace.step("call", attempt="verify") as d:
+                        raw, usage = await self._call_model(
+                            messages, temperature=self.settings.temperature, max_tokens=VERIFY_MAX_TOKENS, json_mode=True
+                        )
+                        d["raw"] = raw
+                        if usage:
+                            d["usage"] = usage
+            else:
                 with trace.step("call", attempt="verify") as d:
                     raw, usage = await self._call_model(
                         messages, temperature=self.settings.temperature, max_tokens=VERIFY_MAX_TOKENS, json_mode=True
@@ -647,7 +844,16 @@ class Engine:
                     reverted.append(w.item.id)
             d["reverted"] = reverted
 
-    async def _audit_batch(self, batch: list["_Work"], tone: Tone, glossary: Glossary, trace: Trace) -> None:
+    async def _audit_batch(
+        self,
+        batch: list["_Work"],
+        tone: Tone,
+        glossary: Glossary,
+        trace: Trace,
+        *,
+        include_reason: bool = True,
+        acquire_sem: bool = True,
+    ) -> None:
         pending = batch
         notes: dict[str, str] = {}
         for attempt in range(self.settings.max_repair + 1):
@@ -661,10 +867,20 @@ class Engine:
                 for w in pending
             ]
             with trace.step("assemble") as d:
-                messages = build_messages(masked, tone, glossary, notes or None)
+                messages = build_messages(masked, tone, glossary, notes or None, include_reason=include_reason)
                 d["messages"] = messages
             try:
-                async with self._sem:
+                if acquire_sem:
+                    async with self._sem:
+                        with trace.step("call", attempt=attempt) as d:
+                            raw, usage = await self._call_model(
+                                messages, temperature=self.settings.temperature,
+                                max_tokens=self.settings.max_tokens, json_mode=True,
+                            )
+                            d["raw"] = raw
+                            if usage:
+                                d["usage"] = usage
+                else:
                     with trace.step("call", attempt=attempt) as d:
                         raw, usage = await self._call_model(
                             messages, temperature=self.settings.temperature,
@@ -693,7 +909,7 @@ class Engine:
                 terms = glossary.project.terms if glossary.project else []
                 conflate = glossary.do_not_conflate
                 for w in pending:
-                    err = self._validate(w, by_id, terms, conflate)
+                    err = self._validate(w, by_id, terms, conflate, include_reason=include_reason)
                     if err:
                         w.error = err
                         kind, _, detail = err.partition(": ")
@@ -726,7 +942,12 @@ class Engine:
 
     @staticmethod
     def _validate(
-        w: "_Work", by_id: dict | None, terms: list[str] = (), do_not_conflate: list[list[str]] = ()
+        w: "_Work",
+        by_id: dict | None,
+        terms: list[str] = (),
+        do_not_conflate: list[list[str]] = (),
+        *,
+        include_reason: bool = True,
     ) -> str | None:
         if by_id is None:
             return "bad_json"
@@ -757,16 +978,18 @@ class Engine:
             return f"choppy_fragment: {frag}"
         if lost := _info_dropped(w.masked, polished):
             return f"info_dropped: {lost}"
-        w.finish(polished, True, str(row.get("reason") or ""), component)
+        reason = str(row.get("reason") or "") if include_reason else ""
+        w.finish(polished, True, reason, component)
         return None
 
     async def audit(
         self, items: list[CopyItem], tone: Tone, *, overrides: dict | None = None, client: str = "local",
         verify: bool | None = None, advise: bool = False, gate_threshold: float | None = None,
+        include_reason: bool | None = None,
     ) -> AuditResult:
         outcomes, trace = await self.run(
             items, tone, overrides=overrides, client=client, tool="audit",
-            verify=verify, advise=advise, gate_threshold=gate_threshold,
+            verify=verify, advise=advise, gate_threshold=gate_threshold, include_reason=include_reason,
         )
         src = {i.id: i for i in items}
         issues = [
@@ -805,12 +1028,12 @@ class Engine:
     async def polish(
         self, text: str, component_type: ComponentType, tone: Tone, context: str | None = None,
         *, overrides: dict | None = None, client: str = "local", advise: bool = False,
-        gate_threshold: float | None = None,
+        gate_threshold: float | None = None, include_reason: bool | None = None,
     ) -> PolishResult:
         item = CopyItem(id="1", text=text, component_type=component_type, context=context)
         outcomes, trace = await self.run(
             [item], tone, overrides=overrides, client=client, tool="polish",
-            advise=advise, gate_threshold=gate_threshold,
+            advise=advise, gate_threshold=gate_threshold, include_reason=include_reason,
         )
         o = outcomes[0]
         return PolishResult(

@@ -192,9 +192,14 @@ def test_check_routes_to_team_server_and_local_flag_bypasses(runner, monkeypatch
     assert "remote · mlx:qwen3-4b" in r_remote.output
     assert "2,200 in (2,000 cached)" in r_remote.output
 
-    r_local = runner.invoke(cli.app, ["check", "이 줄을 뺍니다", "--type", "button", "--local", "--json"])
+    r_local = runner.invoke(cli.app, ["check", "이 줄을 뺍니다", "--type", "button", "--local", "--no-reason", "--json"])
     assert r_local.exit_code == 0, r_local.output
-    assert json.loads(r_local.stdout)["polished"] == "로컬 삭제"
+    local_data = json.loads(r_local.stdout)
+    assert local_data["polished"] == "로컬 삭제" and local_data["reason"] == ""
+
+    r_remote_fast = runner.invoke(cli.app, ["check", "이 줄을 뺍니다", "--type", "button", "--no-reason"])
+    assert r_remote_fast.exit_code == 0, r_remote_fast.output
+    assert json.loads(route.calls[1].request.content)["include_reason"] is False
 
 
 def test_check_displays_gate_skip_when_gate_skips_llm(runner, monkeypatch, settings, glossary):

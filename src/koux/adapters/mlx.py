@@ -41,6 +41,8 @@ def _encode_prompt_tokens(tokenizer: Any, prompt: str) -> list[int] | None:
 class MlxAdapter(ModelAdapter):
     """Apple Silicon Metal GPU에서 `mlx_lm` 모델을 직접 실행하는 어댑터 (Prefix KV 캐시 지원)."""
 
+    serial: bool = True
+
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self.model = settings.model

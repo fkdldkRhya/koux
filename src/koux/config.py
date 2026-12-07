@@ -42,6 +42,9 @@ class Settings(BaseSettings):
     gate_model: Path | None = None  # 설정 시 Layer 4 인코더 게이트로 LLM 호출 전 사전 필터링
     gate_threshold: float = 0.70  # 게이트 확률 임계값 (Layer 3·금지어 미적중 시 이 값 이상만 LLM 호출)
     result_cache_size: int = 512  # 동일 문구·설정 조합 결과의 인메모리 LRU 캐시 크기 (0이면 비활성)
+    include_reason: bool = True  # False(KOUX_INCLUDE_REASON=false)면 수정 이유(reason) 출력을 생략해 디코딩을 단축
+    coalesce_wait_ms: int = 15  # 동시 요청 자동 마이크로배칭 대기창(ms, 0이면 비활성)
+    coalesce_max_batch: int = 8  # 동시 요청 코얼레싱 시 한 번의 LLM 배치로 묶을 최대 항목 수
 
     # 서버 · 인증 · 제한
     host: str = "127.0.0.1"

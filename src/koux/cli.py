@@ -233,6 +233,7 @@ def _remote_polish(
     context: str | None,
     overrides: dict | None,
     advise: bool,
+    include_reason: bool | None = None,
 ):
     import httpx
 
@@ -249,6 +250,8 @@ def _remote_polish(
         payload["context"] = context
     if overrides:
         payload["glossary_overrides"] = overrides
+    if include_reason is not None:
+        payload["include_reason"] = include_reason
     timeout = max(settings.request_timeout, 120.0)
     with httpx.Client(headers=headers, timeout=timeout) as client:
         r = client.post(f"{base_url}/v1/polish", json=payload)
@@ -265,6 +268,7 @@ def _remote_polish(
                 ],
                 "tone": tone.value,
                 **({"glossary_overrides": overrides} if overrides else {}),
+                **({"include_reason": include_reason} if include_reason is not None else {}),
             }
             r = client.post(f"{base_url}/v1/audit", json=audit_payload)
             r.raise_for_status()
@@ -295,6 +299,7 @@ def _remote_audit(
     tone: Tone,
     overrides: dict | None,
     advise: bool,
+    include_reason: bool | None = None,
 ):
     import httpx
 
@@ -308,6 +313,8 @@ def _remote_audit(
     }
     if overrides:
         payload["glossary_overrides"] = overrides
+    if include_reason is not None:
+        payload["include_reason"] = include_reason
     timeout = max(settings.request_timeout * 2, 180.0)
     with httpx.Client(headers=headers, timeout=timeout) as client:
         r = client.post(f"{base_url}/v1/audit", json=payload)
@@ -322,6 +329,9 @@ def check(
     tone: Tone | None = typer.Option(None, "--tone", help="Target tone (default: .koux.yaml > KOUX_DEFAULT_TONE)"),
     context: str | None = typer.Option(None, "--context", "-c", help="Screen or action context"),
     advise: bool = typer.Option(False, "--advise", help="Include domain-aware UX alternatives for ambiguous terms"),
+    reason: bool | None = typer.Option(
+        None, "--reason/--no-reason", help="Include concise edit reason (default: KOUX_INCLUDE_REASON; --no-reason is faster)"
+    ),
     as_json: bool = typer.Option(False, "--json", help="Output result as JSON to stdout"),
     model: str | None = typer.Option(None, "--model", "-m", help=MODEL_HELP),
     backend: str | None = typer.Option(None, "--backend", help=BACKEND_HELP),
@@ -348,12 +358,13 @@ def check(
                 context=context,
                 overrides=over,
                 advise=advise,
+                include_reason=reason,
             )
         except Exception as e:
             raise typer.BadParameter(f"Team server request failed ({remote}): {e}") from e
     else:
         engine = build_engine(settings, project, quiet=True)
-        result = asyncio.run(engine.polish(text, type_, t, context, advise=advise))
+        result = asyncio.run(engine.polish(text, type_, t, context, advise=advise, include_reason=reason))
     if as_json:
         typer.echo(result.model_dump_json())
         return
@@ -480,6 +491,9 @@ def audit(
     gate_only: bool = typer.Option(False, "--gate-only", help="CPU-only lint via Layer 3 rules, glossary, and Layer 4 ONNX gate (no LLM)"),
     tone: Tone | None = typer.Option(None, "--tone", help="Target tone (default: .koux.yaml > KOUX_DEFAULT_TONE)"),
     advise: bool = typer.Option(False, "--advise", help="Generate domain-aware UX alternatives for ambiguous terms"),
+    reason: bool | None = typer.Option(
+        None, "--reason/--no-reason", help="Include concise edit reason (default: KOUX_INCLUDE_REASON; --no-reason is faster)"
+    ),
     include_api_docs: bool = typer.Option(False, "--include-api-docs", help="Include OpenAPI/Swagger and @Api* annotations"),
     limit: int = typer.Option(100, "--limit", help="Maximum number of strings to audit"),
     fmt: str = typer.Option("table", "--format", "-f", help="Output format: table | json | markdown | github"),
@@ -627,9 +641,13 @@ def audit(
             try:
                 if out_fmt == "table":
                     with con.status(f"Auditing {len(items)} strings via {remote}…"):
-                        res = _remote_audit(remote, settings, items=items, tone=t, overrides=over, advise=advise)
+                        res = _remote_audit(
+                            remote, settings, items=items, tone=t, overrides=over, advise=advise, include_reason=reason
+                        )
                 else:
-                    res = _remote_audit(remote, settings, items=items, tone=t, overrides=over, advise=advise)
+                    res = _remote_audit(
+                        remote, settings, items=items, tone=t, overrides=over, advise=advise, include_reason=reason
+                    )
             except Exception as e:
                 raise typer.BadParameter(f"Team server request failed ({remote}): {e}") from e
             if res.stats is not None and res.stats.adapter and not res.stats.adapter.startswith("remote"):
@@ -640,9 +658,9 @@ def audit(
             engine = build_engine(settings, project, quiet=True)
             if out_fmt == "table":
                 with con.status(f"Auditing {len(items)} strings via {settings.model}…"):
-                    res = asyncio.run(engine.audit(items, t, advise=advise))
+                    res = asyncio.run(engine.audit(items, t, advise=advise, include_reason=reason))
             else:
-                res = asyncio.run(engine.audit(items, t, advise=advise))
+                res = asyncio.run(engine.audit(items, t, advise=advise, include_reason=reason))
 
     if out_fmt == "json":
         typer.echo(res.model_dump_json())
@@ -831,6 +849,9 @@ def serve(
     warmup: bool | None = typer.Option(
         None, "--warmup/--no-warmup", help="Preload model and warm system prompt KV cache on startup (default: on for http)"
     ),
+    reason: bool | None = typer.Option(
+        None, "--reason/--no-reason", help="Include concise edit reason by default (default: KOUX_INCLUDE_REASON; --no-reason is faster)"
+    ),
 ) -> None:
     """Start the koux MCP server."""
     from koux.server.app import build_server
@@ -839,6 +860,8 @@ def serve(
     if transport not in ("http", "stdio"):
         raise typer.BadParameter("Transport must be 'http' or 'stdio'.")
     settings = load_settings(model, backend=backend, mlx_adapter=mlx_adapter)
+    if reason is not None:
+        settings.include_reason = reason
     host = host or settings.host
     port = port or settings.port
     engine = build_engine(settings)
