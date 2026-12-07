@@ -933,11 +933,14 @@ class Engine:
                 terms = glossary.project.terms if glossary.project else []
                 conflate = glossary.do_not_conflate
                 for w in pending:
-                    err = self._validate(w, by_id, terms, conflate, include_reason=include_reason)
+                    err = self._validate(w, by_id, terms, conflate, include_reason=include_reason,
+                                         team_style=glossary.project.speech_style if glossary.project else None)
                     if err:
                         w.error = err
                         kind, _, detail = err.partition(": ")
-                        if kind == "term_dropped":
+                        if kind == "style_kept":
+                            notes[w.item.id] = _STYLE_NOTE[detail]
+                        elif kind == "term_dropped":
                             notes[w.item.id] = f"용어 '{detail}'를 바꾸지 말고 그대로 쓰세요."
                         elif kind == "info_dropped":
                             notes[w.item.id] = f"원문의 '{detail}' 정보를 빼지 말고 살려서 고치세요."
@@ -959,7 +962,7 @@ class Engine:
                 return
         with trace.step("fallback", ids=[w.item.id for w in pending]):
             for w in pending:
-                if (w.error or "").startswith(("term_dropped", "info_dropped", "concept_conflated", "code_added", "id_leaked", "choppy_fragment")):  # 용어·정보·동작을 지킬 수정안이 없으면 원문 유지: 검수한 결과다(미검수 아님)
+                if (w.error or "").startswith(("style_kept", "term_dropped", "info_dropped", "concept_conflated", "code_added", "id_leaked", "choppy_fragment")):  # 용어·정보·동작을 지킬 수정안이 없으면 원문 유지: 검수한 결과다(미검수 아님)
                     w.finish(w.masked, False, "", None)
                 else:
                     w.fallback(w.error or "unknown")
@@ -972,6 +975,7 @@ class Engine:
         do_not_conflate: list[list[str]] = (),
         *,
         include_reason: bool = True,
+        team_style: str | None = None,
     ) -> str | None:
         if by_id is None:
             return "bad_json"
@@ -982,6 +986,11 @@ class Engine:
         component = row.get("component_type")
         # changed는 출력에서 빠졌다: 있으면 존중하고(false = 그대로), 없으면 polished가 원문과 다른지로 판단
         # 띄어쓰기·받침이 맞는 조사만 바꾼 수정은 고칠 이유(번역투·컴포넌트·톤·모호함)가 아니다 → 그대로
+        if team_style:  # 저장소 말투와 어긋난 문구인데 수정안도 여전히 어긋나면(그대로 둔 것 포함) 말투를 짚어 다시 요청
+            from koux.profile import speech_style
+
+            if speech_style(w.masked) not in (None, team_style) and speech_style(polished or w.masked) != team_style:
+                return f"style_kept: {team_style}"
         if row.get("changed") is False or _squash(polished) == _squash(w.masked) or _particle_only_edit(w.masked, polished):
             w.finish(w.masked, False, "", component)
             return None
@@ -1067,6 +1076,10 @@ class Engine:
         )
 
 
+_STYLE_NOTE = {
+    "hapsho": "이 프로젝트의 문구는 합쇼체(~합니다)입니다. 이 문구는 해요체로 끝나니, 뜻과 낱말은 그대로 두고 끝맺음만 합쇼체로 고치세요(예: 없어요 → 없습니다).",
+    "haeyo": "이 프로젝트의 문구는 해요체(~해요)입니다. 이 문구는 합쇼체로 끝나니, 뜻과 낱말은 그대로 두고 끝맺음만 해요체로 고치세요(예: 없습니다 → 없어요).",
+}
 _NOTE = {
     "bad_json": "JSON 형식이 아니었습니다. 지정한 JSON 객체 하나만 출력하세요.",
     "missing_id": "이 id가 답에 없었습니다. 모든 id를 포함하세요.",

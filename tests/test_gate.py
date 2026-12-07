@@ -440,3 +440,21 @@ async def test_speech_style_mismatch_bypasses_gate(settings, glossary):
     assert outs[0].polished == "취소에 실패했습니다." and not outs[1].changed
     sent = json.dumps(eng.adapter.calls, ensure_ascii=False)
     assert "취소에 실패했어요" in sent and "저장에 실패했습니다" not in sent
+
+
+async def test_style_mismatch_left_unchanged_is_asked_again(settings, glossary):
+    """리라이터가 해요체를 그대로 두면(8B 모델이 b2b에서 흔히 그런다) 저장소 말투를 짚어 한 번 더 요청하고, 그래도 안 되면 원문 유지."""
+    import json
+
+    from koux.types import CopyItem
+
+    same = json.dumps({"items": [{"id": "1", "polished": "화면을 표시할 수 없어요", "reason": ""}]}, ensure_ascii=False)
+    fixed = json.dumps({"items": [{"id": "1", "polished": "화면을 표시할 수 없습니다", "reason": "r"}]}, ensure_ascii=False)
+    over = {"project": {"speech_style": "hapsho"}}
+    settings.verify, settings.max_repair = False, 1
+    eng = Engine(FakeAdapter([same, fixed]), glossary, settings, gate=FakeGate({}))
+    outs, _ = await eng.run([CopyItem(id="1", text="화면을 표시할 수 없어요")], Tone.B2B, overrides=over, use_cache=False)
+    assert outs[0].polished == "화면을 표시할 수 없습니다" and "합쇼체" in eng.adapter.calls[1][-1]["content"]
+    eng = Engine(FakeAdapter([same, same]), glossary, settings, gate=FakeGate({}))
+    outs, _ = await eng.run([CopyItem(id="1", text="화면을 표시할 수 없어요")], Tone.B2B, overrides=over, use_cache=False)
+    assert not outs[0].changed and outs[0].fallback_reason is None
