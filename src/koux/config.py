@@ -41,6 +41,7 @@ class Settings(BaseSettings):
     gate_enabled: bool = True  # False(KOUX_GATE_ENABLED=false)면 내장·설치된 게이트를 건너뛰고 LLM 직접 호출
     gate_model: Path | None = None  # 설정 시 Layer 4 인코더 게이트로 LLM 호출 전 사전 필터링
     gate_threshold: float = 0.70  # 게이트 확률 임계값 (Layer 3·금지어 미적중 시 이 값 이상만 LLM 호출)
+    result_cache_size: int = 512  # 동일 문구·설정 조합 결과의 인메모리 LRU 캐시 크기 (0이면 비활성)
 
     # 서버 · 인증 · 제한
     host: str = "127.0.0.1"

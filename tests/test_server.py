@@ -80,6 +80,20 @@ async def test_http_audit_ok(http):
         assert r.status_code == 200 and r.json()["issue_count"] == 1
 
 
+async def test_http_polish_ok(http):
+    c = http(api_keys=["abcd1234"])
+    async with c:
+        assert (await c.post("/v1/polish", json={"text": "이 줄을 뺍니다"})).status_code == 401
+        r = await c.post(
+            "/v1/polish",
+            json={"text": "이 줄을 뺍니다", "component_type": "button"},
+            headers={"Authorization": "Bearer abcd1234"},
+        )
+        assert r.status_code == 200
+        body = r.json()
+        assert body["polished"] == "줄 삭제" and body["stats"]["llm_calls"] == 1
+
+
 async def test_http_rate_limited(http):
     c = http(api_keys=["abcd1234"], rate_limit_per_min=1)
     h = {"Authorization": "Bearer abcd1234"}

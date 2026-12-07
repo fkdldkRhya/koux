@@ -221,3 +221,24 @@ async def test_verify_edits_returns_reverted_ids(engine_with, settings):
     eng = engine_with([json.dumps({"rules": {"1": 2, "2": 0}})])
     edits = [(ITEMS[0], "줄 삭제", "명사형"), (ITEMS[1], "이메일 주소", "구체화")]
     assert await eng.verify_edits(edits, Tone.FRIENDLY) == ["2"]
+
+
+async def test_engine_result_cache_hits_and_respects_overrides(engine_with):
+    one = resp(("1", "button", True, "줄 삭제", "명사형"))
+    eng = engine_with([one, one, one])
+    r1 = await eng.polish("이 줄을 뺍니다", ComponentType.BUTTON, Tone.FRIENDLY)
+    assert r1.changed and r1.stats.llm_calls == 1 and r1.stats.cache_hits == 0
+
+    r2 = await eng.polish("이 줄을 뺍니다", ComponentType.BUTTON, Tone.FRIENDLY)
+    assert r2.polished == "줄 삭제" and r2.stats.llm_calls == 0 and r2.stats.cache_hits == 1
+    assert len(eng.adapter.calls) == 1
+
+    # Different tone or overrides must miss cache
+    r3 = await eng.polish("이 줄을 뺍니다", ComponentType.BUTTON, Tone.B2B)
+    assert r3.stats.llm_calls == 1 and r3.stats.cache_hits == 0
+    assert len(eng.adapter.calls) == 2
+
+    # use_cache=False always hits the adapter (used by evalrun)
+    _, tr = await eng.run([CopyItem(id="1", text="이 줄을 뺍니다", component_type=ComponentType.BUTTON)], Tone.FRIENDLY, use_cache=False)
+    assert len(eng.adapter.calls) == 3
+    assert not any(s.name == "cache" for s in tr.steps)

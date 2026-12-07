@@ -9,7 +9,7 @@ _CALL_USAGE: ContextVar[dict[str, int] | None] = ContextVar("koux_call_usage", d
 
 
 def normalize_usage(raw: object) -> dict[str, int] | None:
-    """Extract standard integer token counts from an OpenAI-style usage dict."""
+    """Extract standard integer token counts (including cached prompt tokens) from a usage dict."""
     if not isinstance(raw, dict):
         return None
     out: dict[str, int] = {}
@@ -17,6 +17,13 @@ def normalize_usage(raw: object) -> dict[str, int] | None:
         v = raw.get(k)
         if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0:
             out[k] = int(v)
+    cached = raw.get("cached_tokens")
+    if cached is None and isinstance(raw.get("prompt_tokens_details"), dict):
+        cached = raw["prompt_tokens_details"].get("cached_tokens")
+    if cached is None:
+        cached = raw.get("cache_read_input_tokens")
+    if isinstance(cached, (int, float)) and not isinstance(cached, bool) and cached >= 0:
+        out["cached_tokens"] = int(cached)
     if "total_tokens" not in out and "prompt_tokens" in out and "completion_tokens" in out:
         out["total_tokens"] = out["prompt_tokens"] + out["completion_tokens"]
     return out or None
@@ -50,6 +57,10 @@ class ModelAdapter(ABC):
 
     @abstractmethod
     async def health(self) -> tuple[bool, str]: ...
+
+    async def warmup(self, messages: list[dict] | None = None) -> tuple[bool, float]:
+        """Optional startup warmup (load weights & prefill static system prompt KV cache)."""
+        return False, 0.0
 
     async def close(self) -> None:
         return None

@@ -46,8 +46,9 @@ def summarize_trace(trace: Trace, adapter: str = "") -> "RunStats":
     steps: list[StepStat] = []
     llm_calls = 0
     llm_ms = 0.0
-    p_sum = c_sum = t_sum = 0
-    has_p = has_c = has_t = False
+    p_sum = cached_sum = c_sum = t_sum = 0
+    has_p = has_cached = has_c = has_t = False
+    cache_hits = 0
     gate_checked = 0
     gate_skipped = 0
     gate_threshold: float | None = None
@@ -55,7 +56,12 @@ def summarize_trace(trace: Trace, adapter: str = "") -> "RunStats":
     gate_route: str | None = None
 
     for s in trace.steps:
-        if s.name == "gate":
+        if s.name == "cache":
+            hits = int(s.data.get("hits", 0) or 0)
+            cache_hits += hits
+            if hits > 0:
+                steps.append(StepStat(stage="cache", ms=round(s.ms, 1)))
+        elif s.name == "gate":
             gate_checked += int(s.data.get("checked", 0) or 0)
             gate_skipped += int(s.data.get("skipped", 0) or 0)
             if s.data.get("threshold") is not None:
@@ -87,11 +93,15 @@ def summarize_trace(trace: Trace, adapter: str = "") -> "RunStats":
             llm_ms += s.ms
             usage = s.data.get("usage") if isinstance(s.data.get("usage"), dict) else None
             pt = usage.get("prompt_tokens") if usage else None
+            kt = usage.get("cached_tokens") if usage else None
             ct = usage.get("completion_tokens") if usage else None
             tt = usage.get("total_tokens") if usage else None
             if isinstance(pt, int):
                 p_sum += pt
                 has_p = True
+            if isinstance(kt, int):
+                cached_sum += kt
+                has_cached = True
             if isinstance(ct, int):
                 c_sum += ct
                 has_c = True
@@ -103,12 +113,14 @@ def summarize_trace(trace: Trace, adapter: str = "") -> "RunStats":
                     stage=stage,
                     ms=round(s.ms, 1),
                     prompt_tokens=pt if isinstance(pt, int) else None,
+                    cached_tokens=kt if isinstance(kt, int) else None,
                     completion_tokens=ct if isinstance(ct, int) else None,
                     total_tokens=tt if isinstance(tt, int) else None,
                 )
             )
 
     prompt_tokens = p_sum if has_p else None
+    cached_tokens = cached_sum if (has_cached and cached_sum > 0) else None
     completion_tokens = c_sum if has_c else None
     total_tokens = t_sum if has_t else ((p_sum + c_sum) if (has_p and has_c) else None)
     tokens_per_sec = (
@@ -121,9 +133,11 @@ def summarize_trace(trace: Trace, adapter: str = "") -> "RunStats":
         elapsed_ms=round(trace.total_ms, 1),
         llm_calls=llm_calls,
         prompt_tokens=prompt_tokens,
+        cached_tokens=cached_tokens,
         completion_tokens=completion_tokens,
         total_tokens=total_tokens,
         tokens_per_sec=tokens_per_sec,
+        cache_hits=cache_hits,
         gate_checked=gate_checked,
         gate_skipped=gate_skipped,
         gate_threshold=gate_threshold,

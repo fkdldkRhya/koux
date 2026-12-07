@@ -115,7 +115,7 @@ async def run_eval(
                     for r in chunk
                 ]
                 t = time.perf_counter()
-                outcomes, trace = await engine.run(items, tone, tool="eval")
+                outcomes, trace = await engine.run(items, tone, tool="eval", use_cache=False)
                 secs = time.perf_counter() - t
                 t_all += secs
                 rep.call_seconds += [s.ms / 1000 for s in trace.steps if s.name == "call"]

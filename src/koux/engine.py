@@ -1,7 +1,10 @@
 """하네스 파이프라인: 정리 → 조립 → 호출 → 파싱 → 검증 → 자가수정 → 폴백 → 기록."""
 
 import asyncio
+import hashlib
+import json
 import re
+from collections import OrderedDict
 from difflib import SequenceMatcher
 from typing import Protocol
 
@@ -12,7 +15,7 @@ from koux.glossary import Glossary, merge_glossary
 from koux.jsonparse import extract_json
 from koux.naturalness import detect_awkward, detect_ux_advisories, format_hint
 from koux.placeholders import placeholder_multiset, protect, restore
-from koux.prompt import MaskedItem, _prefers_sentence, build_advise_messages, build_messages, build_verify_messages
+from koux.prompt import MaskedItem, _prefers_sentence, _system, build_advise_messages, build_messages, build_verify_messages
 from koux.trace import Trace, summarize_trace
 from koux.types import AuditIssue, AuditResult, ComponentType, CopyItem, ItemOutcome, PolishResult, Tone, UxAdvice
 
@@ -313,6 +316,58 @@ class Engine:
         self.recorder = recorder
         self.gate = gate
         self._sem = asyncio.Semaphore(settings.max_concurrency)
+        self._cache_max = max(0, int(getattr(settings, "result_cache_size", 0) or 0))
+        self._cache: OrderedDict[tuple, tuple[str, bool, str, str | None, str | None]] = OrderedDict()
+
+    def clear_cache(self) -> None:
+        self._cache.clear()
+
+    def warmup_messages(self) -> list[dict]:
+        """Minimal message payload sharing the exact static system prompt for KV cache warmup."""
+        return [
+            {"role": "system", "content": _system(self.glossary)},
+            {"role": "user", "content": "ok"},
+        ]
+
+    @staticmethod
+    def _glossary_fp(glossary: Glossary) -> str:
+        p = glossary.project
+        if p is None:
+            return ""
+        raw = json.dumps(
+            {
+                "product": p.product,
+                "terms": list(p.terms),
+                "avoid": sorted(p.avoid.items()),
+                "concepts": sorted(p.concepts.items()),
+                "guidance": list(p.guidance),
+                "samples": list(p.samples),
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+        )
+        return hashlib.blake2b(raw.encode("utf-8"), digest_size=8).hexdigest()
+
+    def _cache_key(
+        self,
+        item: CopyItem,
+        tone: Tone,
+        verify: bool,
+        advise: bool,
+        gate_thr: float | None,
+        glossary_fp: str,
+    ) -> tuple:
+        return (
+            item.text,
+            item.component_type.value,
+            item.context or "",
+            item.identifier or "",
+            tone.value,
+            verify,
+            advise,
+            gate_thr,
+            glossary_fp,
+        )
 
     def _apply_gate(
         self, todo: list["_Work"], tone: Tone, glossary: Glossary, trace: Trace, threshold: float
@@ -370,9 +425,15 @@ class Engine:
     async def run(
         self, items: list[CopyItem], tone: Tone, *, overrides: dict | None = None, client: str = "local", tool: str = "audit",
         verify: bool | None = None, advise: bool = False, gate_threshold: float | None = None,
+        use_cache: bool = True,
     ) -> tuple[list[ItemOutcome], Trace]:
         trace = Trace(client=client, tool=tool)
         glossary = merge_glossary(self.glossary, overrides or {})
+        verify = self.settings.verify if verify is None else verify
+        eff_thr = (self.settings.gate_threshold if gate_threshold is None else gate_threshold) if self.gate is not None else None
+        cache_active = use_cache and self._cache_max > 0
+        g_fp = self._glossary_fp(glossary) if cache_active else ""
+
         with trace.step("normalize") as d:
             works = [_Work(i) for i in items]
             todo = []
@@ -382,17 +443,43 @@ class Engine:
                 else:
                     w.finish(w.masked, False, "", None)
             d.update(total=len(works), to_model=len(todo))
+
+        cached_ids: set[str] = set()
+        miss_keys: dict[str, tuple] = {}
+        if cache_active and todo:
+            misses: list[_Work] = []
+            with trace.step("cache") as d:
+                for w in todo:
+                    key = self._cache_key(w.item, tone, verify, advise, eff_thr, g_fp)
+                    hit = self._cache.get(key)
+                    if hit is not None:
+                        self._cache.move_to_end(key)
+                        polished, changed, reason, comp, advice = hit
+                        w.outcome = ItemOutcome(
+                            id=w.item.id,
+                            original=w.item.text,
+                            polished=polished,
+                            changed=changed,
+                            reason=reason,
+                            component_type=comp,
+                            advice=advice,
+                        )
+                        cached_ids.add(w.item.id)
+                    else:
+                        miss_keys[w.item.id] = key
+                        misses.append(w)
+                d.update(hits=len(cached_ids), misses=len(misses))
+            todo = misses
+
         if self.gate is not None and todo:
-            thr = self.settings.gate_threshold if gate_threshold is None else gate_threshold
-            todo = self._apply_gate(todo, tone, glossary, trace, thr)
+            todo = self._apply_gate(todo, tone, glossary, trace, eff_thr)
         bs = max(1, self.settings.batch_size)
         batches = [todo[i : i + bs] for i in range(0, len(todo), bs)]
-        verify = self.settings.verify if verify is None else verify
         await asyncio.gather(*(self._run_batch(b, tone, glossary, trace, verify) for b in batches))
         concepts = glossary.project.concepts if glossary.project else None
         flagged_for_llm: list[tuple[_Work, list]] = []
         for w in works:
-            if not w.outcome or not _HANGUL.search(w.item.text):
+            if w.item.id in cached_ids or not w.outcome or not _HANGUL.search(w.item.text):
                 continue
             advs = detect_ux_advisories(w.item.text, context=w.item.context, concepts=concepts)
             if advs:
@@ -400,6 +487,20 @@ class Engine:
                 flagged_for_llm.append((w, advs))
         if advise and flagged_for_llm:
             await self._advise_items(flagged_for_llm, glossary, trace)
+        if cache_active and miss_keys:
+            for w in works:
+                key = miss_keys.get(w.item.id)
+                if key is not None and w.outcome and not w.outcome.fallback_reason:
+                    self._cache[key] = (
+                        w.outcome.polished,
+                        w.outcome.changed,
+                        w.outcome.reason,
+                        w.outcome.component_type,
+                        w.outcome.advice,
+                    )
+                    self._cache.move_to_end(key)
+                    while len(self._cache) > self._cache_max:
+                        self._cache.popitem(last=False)
         outcomes = [w.outcome for w in works]
         with trace.step("record", changed=sum(o.changed for o in outcomes)):
             if self.recorder:

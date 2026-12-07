@@ -95,3 +95,25 @@ def test_info_shows_gate_skip():
     Recorder("info", Console(file=s, width=200), None).emit(t, [ItemOutcome(id="1", original="저장했어요.", polished="저장했어요.", changed=False)])
     out = s.getvalue()
     assert "PASS" in out and "gate skip" in out
+
+
+def test_info_shows_cache_hit_and_kv_cached():
+    from koux.trace import StepRecord
+
+    t_hit = Trace(client="team", tool="polish")
+    t_hit.steps.append(StepRecord("cache", 0.2, {"hits": 1, "misses": 0}))
+    s1 = io.StringIO()
+    Recorder("info", Console(file=s1, width=200), None).emit(t_hit, [ItemOutcome(id="1", original="원문", polished="교정", changed=True)])
+    assert "cache hit" in s1.getvalue()
+
+    t_kv = Trace(client="team", tool="polish")
+    t_kv.steps.append(
+        StepRecord(
+            "call",
+            500.0,
+            {"attempt": 0, "usage": {"prompt_tokens": 2000, "cached_tokens": 1800, "completion_tokens": 25, "total_tokens": 2025}},
+        )
+    )
+    s2 = io.StringIO()
+    Recorder("info", Console(file=s2, width=200), None).emit(t_kv, [ItemOutcome(id="1", original="원문", polished="교정", changed=True)])
+    assert "90% kv-cached" in s2.getvalue()

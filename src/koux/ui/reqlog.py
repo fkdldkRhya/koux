@@ -41,6 +41,11 @@ def format_summary(trace: Trace, outcomes: list[ItemOutcome]) -> Text:
     if fb:
         t.append(f"  · {fb} fallback", style="#FBBF24")
 
+    if stats.cache_hits > 0 and stats.llm_calls == 0 and stats.gate_checked == 0:
+        t.append("  · cache hit", style="#10B981")
+    elif stats.cache_hits > 0:
+        t.append(f"  · {stats.cache_hits} cached", style="dim")
+
     if stats.gate_checked > 0 and stats.gate_skipped == stats.gate_checked and stats.llm_calls == 0:
         t.append("  · gate skip", style="#10B981")
     elif stats.gate_skipped > 0:
@@ -49,8 +54,14 @@ def format_summary(trace: Trace, outcomes: list[ItemOutcome]) -> Text:
     t.append(f"  · {trace.total_ms / 1000:.2f}s", style="#A78BFA")
 
     if stats.total_tokens is not None:
-        tok_s = f" ({stats.tokens_per_sec:.1f} tok/s)" if stats.tokens_per_sec is not None else ""
-        t.append(f"  · {stats.total_tokens:,} tok{tok_s}", style="dim")
+        meta_parts: list[str] = []
+        if stats.cached_tokens and stats.prompt_tokens:
+            pct = round(100 * stats.cached_tokens / stats.prompt_tokens)
+            meta_parts.append(f"{pct}% kv-cached")
+        if stats.tokens_per_sec is not None:
+            meta_parts.append(f"{stats.tokens_per_sec:.1f} tok/s")
+        suffix = f" ({' · '.join(meta_parts)})" if meta_parts else ""
+        t.append(f"  · {stats.total_tokens:,} tok{suffix}", style="dim")
 
     if stats.llm_calls > 1:
         t.append(f"  · {stats.llm_calls} calls", style="dim")

@@ -227,3 +227,103 @@ async def test_mlx_captures_token_usage_when_tokenizer_encodes(monkeypatch, sett
     assert out == "a b c d"
     assert adapter.last_usage == {"prompt_tokens": 3, "completion_tokens": 4, "total_tokens": 7}
 
+
+async def test_openai_compat_cached_tokens_and_warmup(respx_mock, settings):
+    route = respx_mock.post(URL).respond(
+        json={
+            "choices": [{"message": {"content": "ok"}}],
+            "usage": {
+                "prompt_tokens": 2200,
+                "completion_tokens": 12,
+                "total_tokens": 2212,
+                "prompt_tokens_details": {"cached_tokens": 1950},
+            },
+        }
+    )
+    a = OpenAICompatAdapter(settings)
+    await a.generate([{"role": "user", "content": "x"}], temperature=0.0, max_tokens=16)
+    assert a.last_usage["cached_tokens"] == 1950
+
+    ok, sec = await a.warmup([{"role": "system", "content": "sys"}, {"role": "user", "content": "ok"}])
+    assert ok and sec >= 0.0
+    assert json.loads(route.calls[-1].request.content)["max_tokens"] == 1
+
+
+async def test_mlx_prefix_kv_cache_reuses_common_prefix(monkeypatch, settings):
+    import sys
+    import types
+
+    from koux.adapters.mlx import MlxAdapter
+
+    class FakeKVCache:
+        def __init__(self):
+            self.offset = 0
+
+    class FakeLRU:
+        def __init__(self, max_size=8):
+            self.entries = []
+
+        def fetch_nearest_cache(self, model, tokens):
+            for saved_tokens, saved_cache in reversed(self.entries):
+                common = 0
+                for a, b in zip(saved_tokens, tokens):
+                    if a != b:
+                        break
+                    common += 1
+                if common > 0:
+                    c = FakeKVCache()
+                    c.offset = common
+                    return [c], tokens[common:]
+            return None, tokens
+
+        def insert_cache(self, model, tokens, cache):
+            self.entries.append((list(tokens), cache))
+
+    seen_prompts = []
+
+    class IntTokenizer:
+        bos_token = None
+
+        def apply_chat_template(self, messages, *, tokenize=False, add_generation_prompt=True):
+            return " ".join(m["content"] for m in messages)
+
+        def encode(self, text, add_special_tokens=True):
+            return [ord(ch) for ch in text]
+
+    def fake_stream_generate(model, tokenizer, *, prompt, max_tokens, sampler, prompt_cache):
+        seen_prompts.append(list(prompt))
+        prompt_cache[0].offset += len(prompt) + 1
+        yield types.SimpleNamespace(text="ok", token=999, generation_tokens=1)
+
+    fake_mlx = types.ModuleType("mlx_lm")
+    fake_mlx.load = lambda model_id, adapter_path=None: ("M", IntTokenizer())
+    fake_mlx.generate = lambda *a, **kw: "fallback"
+    fake_mlx.stream_generate = fake_stream_generate
+    fake_su = types.ModuleType("mlx_lm.sample_utils")
+    fake_su.make_sampler = lambda temp=0.0: None
+    fake_models = types.ModuleType("mlx_lm.models")
+    fake_cache_mod = types.ModuleType("mlx_lm.models.cache")
+    fake_cache_mod.LRUPromptCache = FakeLRU
+    fake_cache_mod.make_prompt_cache = lambda model: [FakeKVCache()]
+    fake_cache_mod.can_trim_prompt_cache = lambda cache: True
+    fake_cache_mod.trim_prompt_cache = lambda cache, n: cache
+
+    monkeypatch.setitem(sys.modules, "mlx_lm", fake_mlx)
+    monkeypatch.setitem(sys.modules, "mlx_lm.sample_utils", fake_su)
+    monkeypatch.setitem(sys.modules, "mlx_lm.models", fake_models)
+    monkeypatch.setitem(sys.modules, "mlx_lm.models.cache", fake_cache_mod)
+
+    adapter = MlxAdapter(settings.model_copy(update={"backend": "mlx", "model": "org/m"}))
+    ok, _ = await adapter.warmup([{"role": "system", "content": "SYS_PROMPT"}, {"role": "user", "content": "ok"}])
+    assert ok
+
+    out = await adapter.generate(
+        [{"role": "system", "content": "SYS_PROMPT"}, {"role": "user", "content": "hello"}],
+        temperature=0.0,
+        max_tokens=16,
+    )
+    assert out == "ok"
+    # Second call reused "SYS_PROMPT " prefix (11 chars) and only prefilled "hello" (5 chars)
+    assert adapter.last_usage["cached_tokens"] == len("SYS_PROMPT ")
+    assert len(seen_prompts[-1]) == len("hello")
+

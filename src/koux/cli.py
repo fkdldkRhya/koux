@@ -146,7 +146,10 @@ def _format_tokens_detail(stats) -> Text | None:
         return None
     chunks: list[tuple[str, str]] = []
     if stats.prompt_tokens is not None:
-        chunks.append((f"{stats.prompt_tokens:,} in", ""))
+        if stats.cached_tokens:
+            chunks.append((f"{stats.prompt_tokens:,} in ({stats.cached_tokens:,} cached)", ""))
+        else:
+            chunks.append((f"{stats.prompt_tokens:,} in", ""))
     if stats.completion_tokens is not None:
         chunks.append((f"{stats.completion_tokens:,} out", ""))
     if stats.total_tokens is not None:
@@ -170,19 +173,146 @@ def _format_audit_stats_line(stats) -> Text:
     if stats.llm_calls > 0:
         call_word = "call" if stats.llm_calls == 1 else "calls"
         t.append(f"  ·  {stats.llm_calls} {call_word}", style="dim")
-    elif stats.adapter == "gate_only" or stats.gate_checked > 0:
+    elif stats.adapter == "gate_only" or stats.gate_checked > 0 or stats.cache_hits > 0:
         t.append("  ·  0 LLM calls", style="dim")
     if stats.total_tokens is not None:
         detail_parts: list[str] = []
         if stats.prompt_tokens is not None and stats.completion_tokens is not None:
-            detail_parts.append(f"{stats.prompt_tokens:,} in / {stats.completion_tokens:,} out")
+            in_part = (
+                f"{stats.prompt_tokens:,} in ({stats.cached_tokens:,} cached)"
+                if stats.cached_tokens
+                else f"{stats.prompt_tokens:,} in"
+            )
+            detail_parts.append(f"{in_part} / {stats.completion_tokens:,} out")
         if stats.tokens_per_sec is not None:
             detail_parts.append(f"{stats.tokens_per_sec:.1f} tok/s")
         suffix = f" ({' · '.join(detail_parts)})" if detail_parts else ""
         t.append(f"  ·  {stats.total_tokens:,} tok{suffix}", style="dim")
+    if stats.cache_hits > 0:
+        t.append(f"  ·  cache hits {stats.cache_hits}", style="#10B981")
     if stats.gate_checked > 0:
         t.append(f"  ·  gate skipped {stats.gate_skipped}/{stats.gate_checked}", style="dim")
     return t
+
+
+def _resolve_remote_server(
+    settings: Settings,
+    *,
+    server: str | None,
+    local: bool,
+    model: str | None,
+    backend: str | None,
+    mlx_adapter: Path | None,
+) -> str | None:
+    from koux.config import normalize_server_url
+
+    if local:
+        return None
+    if server:
+        cleaned = normalize_server_url(server)
+        return cleaned or None
+    if model or backend or mlx_adapter is not None:
+        return None
+    return settings.server_url
+
+
+def _remote_headers(settings: Settings) -> dict[str, str]:
+    headers = {"Content-Type": "application/json"}
+    if settings.client_key:
+        headers["Authorization"] = f"Bearer {settings.client_key}"
+    return headers
+
+
+def _remote_polish(
+    base_url: str,
+    settings: Settings,
+    *,
+    text: str,
+    component_type: ComponentType,
+    tone: Tone,
+    context: str | None,
+    overrides: dict | None,
+    advise: bool,
+):
+    import httpx
+
+    from koux.types import AuditResult, PolishResult
+
+    headers = _remote_headers(settings)
+    payload: dict[str, object] = {
+        "text": text,
+        "component_type": component_type.value,
+        "tone": tone.value,
+        "advise": advise,
+    }
+    if context:
+        payload["context"] = context
+    if overrides:
+        payload["glossary_overrides"] = overrides
+    timeout = max(settings.request_timeout, 120.0)
+    with httpx.Client(headers=headers, timeout=timeout) as client:
+        r = client.post(f"{base_url}/v1/polish", json=payload)
+        if r.status_code == 404:
+            # Older team server without /v1/polish: fall back transparently to /v1/audit
+            audit_payload: dict[str, object] = {
+                "items": [
+                    {
+                        "id": "1",
+                        "text": text,
+                        "component_type": component_type.value,
+                        **({"context": context} if context else {}),
+                    }
+                ],
+                "tone": tone.value,
+                **({"glossary_overrides": overrides} if overrides else {}),
+            }
+            r = client.post(f"{base_url}/v1/audit", json=audit_payload)
+            r.raise_for_status()
+            ar = AuditResult.model_validate(r.json())
+            iss = ar.issues[0] if ar.issues else None
+            adv = ar.advisories[0].suggestion if ar.advisories else None
+            adapter_name = (ar.stats.adapter if ar.stats and ar.stats.adapter else "team_server")
+            return PolishResult(
+                original=text,
+                polished=iss.suggested if iss else text,
+                changed=iss is not None,
+                reason=iss.reason if iss else "",
+                tone=tone,
+                adapter=adapter_name,
+                request_id=ar.request_id,
+                advice=adv,
+                stats=ar.stats,
+            )
+        r.raise_for_status()
+        return PolishResult.model_validate(r.json())
+
+
+def _remote_audit(
+    base_url: str,
+    settings: Settings,
+    *,
+    items: list,
+    tone: Tone,
+    overrides: dict | None,
+    advise: bool,
+):
+    import httpx
+
+    from koux.types import AuditResult
+
+    headers = _remote_headers(settings)
+    payload: dict[str, object] = {
+        "items": [i.model_dump(exclude_none=True) for i in items],
+        "tone": tone.value,
+        "advise": advise,
+    }
+    if overrides:
+        payload["glossary_overrides"] = overrides
+    timeout = max(settings.request_timeout * 2, 180.0)
+    with httpx.Client(headers=headers, timeout=timeout) as client:
+        r = client.post(f"{base_url}/v1/audit", json=payload)
+        r.raise_for_status()
+        return AuditResult.model_validate(r.json())
 
 
 @app.command()
@@ -196,13 +326,34 @@ def check(
     model: str | None = typer.Option(None, "--model", "-m", help=MODEL_HELP),
     backend: str | None = typer.Option(None, "--backend", help=BACKEND_HELP),
     mlx_adapter: Path | None = typer.Option(None, "--mlx-adapter", help=MLX_ADAPTER_HELP),
+    server: str | None = typer.Option(None, "--server", help="Remote team server URL (defaults to KOUX_SERVER_URL when set)"),
+    local: bool = typer.Option(False, "--local", help="Force local inference even when KOUX_SERVER_URL is configured"),
 ) -> None:
     """Polish a single Korean UI string from the terminal."""
     settings = load_settings(model, backend=backend, mlx_adapter=mlx_adapter)
     project = load_project_config(Path.cwd())
-    engine = build_engine(settings, project, quiet=True)
     t = resolve_tone(tone, project, settings)
-    result = asyncio.run(engine.polish(text, type_, t, context, advise=advise))
+    remote = _resolve_remote_server(
+        settings, server=server, local=local, model=model, backend=backend, mlx_adapter=mlx_adapter
+    )
+    if remote:
+        try:
+            over = project_overrides(project) if project else None
+            result = _remote_polish(
+                remote,
+                settings,
+                text=text,
+                component_type=type_,
+                tone=t,
+                context=context,
+                overrides=over,
+                advise=advise,
+            )
+        except Exception as e:
+            raise typer.BadParameter(f"Team server request failed ({remote}): {e}") from e
+    else:
+        engine = build_engine(settings, project, quiet=True)
+        result = asyncio.run(engine.polish(text, type_, t, context, advise=advise))
     if as_json:
         typer.echo(result.model_dump_json())
         return
@@ -221,7 +372,10 @@ def check(
         _kv_row(grid, "Advice", Text(result.advice, style="#38BDF8"))
     if result.stats is not None:
         grid.add_row("", "")
-        _kv_row(grid, "Model", Text(result.adapter, style="#38BDF8"))
+        model_label = f"remote · {result.adapter}  ({remote})" if remote else result.adapter
+        _kv_row(grid, "Model", Text(model_label, style="#38BDF8"))
+        if result.stats.cache_hits > 0 and result.stats.llm_calls == 0:
+            _kv_row(grid, "Cache", Text("hit (0 LLM calls)", style="#10B981"))
         gate_txt = _format_gate_detail(result.stats)
         if gate_txt is not None:
             _kv_row(grid, "Gate", gate_txt)
@@ -334,6 +488,8 @@ def audit(
     model: str | None = typer.Option(None, "--model", "-m", help=MODEL_HELP),
     backend: str | None = typer.Option(None, "--backend", help=BACKEND_HELP),
     mlx_adapter: Path | None = typer.Option(None, "--mlx-adapter", help=MLX_ADAPTER_HELP),
+    server: str | None = typer.Option(None, "--server", help="Remote team server URL (defaults to KOUX_SERVER_URL when set)"),
+    local: bool = typer.Option(False, "--local", help="Force local inference even when KOUX_SERVER_URL is configured"),
 ) -> None:
     """Batch-audit Korean UX copy across files, directories, or git diffs."""
     from koux.hooks.extract import extract_strings, is_explicitly_included, is_target, is_test_file
@@ -463,12 +619,30 @@ def audit(
             }
         )
     else:
-        engine = build_engine(settings, project, quiet=True)
-        if out_fmt == "table":
-            with con.status(f"Auditing {len(items)} strings via {settings.model}…"):
-                res = asyncio.run(engine.audit(items, t, advise=advise))
+        remote = _resolve_remote_server(
+            settings, server=server, local=local, model=model, backend=backend, mlx_adapter=mlx_adapter
+        )
+        if remote:
+            over = project_overrides(project) if project else None
+            try:
+                if out_fmt == "table":
+                    with con.status(f"Auditing {len(items)} strings via {remote}…"):
+                        res = _remote_audit(remote, settings, items=items, tone=t, overrides=over, advise=advise)
+                else:
+                    res = _remote_audit(remote, settings, items=items, tone=t, overrides=over, advise=advise)
+            except Exception as e:
+                raise typer.BadParameter(f"Team server request failed ({remote}): {e}") from e
+            if res.stats is not None and res.stats.adapter and not res.stats.adapter.startswith("remote"):
+                res = res.model_copy(
+                    update={"stats": res.stats.model_copy(update={"adapter": f"remote · {res.stats.adapter}"})}
+                )
         else:
-            res = asyncio.run(engine.audit(items, t, advise=advise))
+            engine = build_engine(settings, project, quiet=True)
+            if out_fmt == "table":
+                with con.status(f"Auditing {len(items)} strings via {settings.model}…"):
+                    res = asyncio.run(engine.audit(items, t, advise=advise))
+            else:
+                res = asyncio.run(engine.audit(items, t, advise=advise))
 
     if out_fmt == "json":
         typer.echo(res.model_dump_json())
@@ -654,6 +828,9 @@ def serve(
     model: str | None = typer.Option(None, "--model", "-m", help=MODEL_HELP),
     backend: str | None = typer.Option(None, "--backend", help=BACKEND_HELP),
     mlx_adapter: Path | None = typer.Option(None, "--mlx-adapter", help=MLX_ADAPTER_HELP),
+    warmup: bool | None = typer.Option(
+        None, "--warmup/--no-warmup", help="Preload model and warm system prompt KV cache on startup (default: on for http)"
+    ),
 ) -> None:
     """Start the koux MCP server."""
     from koux.server.app import build_server
@@ -688,6 +865,15 @@ def serve(
         gate_summary=_format_gate_summary(settings),
     )
     render_banner(info, engine.recorder.console, compact=transport == "stdio")
+    do_warmup = (transport == "http") if warmup is None else warmup
+    if ok and do_warmup:
+        con = engine.recorder.console
+        with con.status(f"Warming up {settings.model} (model load & KV prefix cache)…"):
+            w_ok, w_sec = asyncio.run(engine.adapter.warmup(engine.warmup_messages()))
+        if w_ok:
+            con.print(f"  [bold #10B981]●[/] [dim]Warmup[/]    ready in [#A78BFA]{w_sec:.2f}s[/] [dim](KV prefix cached)[/]")
+        else:
+            con.print(f"  [bold #FBBF24]▲[/] [dim]Warmup[/]    skipped ({w_sec:.2f}s — will load on first request)")
     mcp = build_server(settings, engine)
     if transport == "http":
         mcp.run(transport="http", host=host, port=port, show_banner=False, log_level="warning")

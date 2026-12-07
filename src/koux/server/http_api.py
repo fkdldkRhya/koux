@@ -10,7 +10,7 @@ from starlette.responses import JSONResponse
 from koux.config import Settings
 from koux.engine import Engine
 from koux.server.auth import AuthError, KeyChecker, RateLimiter
-from koux.types import CopyItem, Tone
+from koux.types import ComponentType, CopyItem, Tone
 
 
 MAX_BODY_BYTES = 1024 * 1024
@@ -21,6 +21,16 @@ class AuditRequest(BaseModel):
     items: list[CopyItem]
     tone: Tone | None = None
     glossary_overrides: dict | None = None
+    advise: bool = False
+
+
+class PolishRequest(BaseModel):
+    text: str
+    component_type: ComponentType = ComponentType.GENERAL
+    tone: Tone | None = None
+    context: str | None = None
+    glossary_overrides: dict | None = None
+    advise: bool = False
 
 
 def register_http_routes(mcp: FastMCP, engine: Engine, settings: Settings, limiter: RateLimiter) -> None:
@@ -28,17 +38,27 @@ def register_http_routes(mcp: FastMCP, engine: Engine, settings: Settings, limit
 
     checker = KeyChecker(settings.api_keys)
 
-    @mcp.custom_route("/v1/audit", methods=["POST"])
-    async def audit(request: Request) -> JSONResponse:
+    def _auth_and_limit(request: Request) -> tuple[str | None, JSONResponse | None]:
         try:
             client = checker.check(request.headers.get("authorization"))
         except AuthError as e:
-            return JSONResponse({"error": str(e)}, status_code=401)
+            return None, JSONResponse({"error": str(e)}, status_code=401)
         if client == "anon" and request.client:
             client = f"ip:{request.client.host}"
         wait = limiter.hit(client)
         if wait is not None:
-            return JSONResponse({"error": "rate_limited"}, status_code=429, headers={"Retry-After": str(max(1, round(wait)))})
+            return None, JSONResponse(
+                {"error": "rate_limited"},
+                status_code=429,
+                headers={"Retry-After": str(max(1, round(wait)))},
+            )
+        return client, None
+
+    @mcp.custom_route("/v1/audit", methods=["POST"])
+    async def audit(request: Request) -> JSONResponse:
+        client, err_resp = _auth_and_limit(request)
+        if err_resp is not None:
+            return err_resp
         declared = request.headers.get("content-length")
         if declared and declared.isdigit() and int(declared) > MAX_BODY_BYTES:
             return JSONResponse({"error": "body_too_large"}, status_code=413)
@@ -52,7 +72,43 @@ def register_http_routes(mcp: FastMCP, engine: Engine, settings: Settings, limit
         err = check_limits(body.items, settings, body.glossary_overrides)
         if err:
             return JSONResponse({"error": err}, status_code=400)
-        result = await engine.audit(body.items, body.tone or settings.default_tone, overrides=body.glossary_overrides, client=client)
+        result = await engine.audit(
+            body.items,
+            body.tone or settings.default_tone,
+            overrides=body.glossary_overrides,
+            client=client,
+            advise=body.advise,
+        )
+        return JSONResponse(result.model_dump())
+
+    @mcp.custom_route("/v1/polish", methods=["POST"])
+    async def polish(request: Request) -> JSONResponse:
+        client, err_resp = _auth_and_limit(request)
+        if err_resp is not None:
+            return err_resp
+        declared = request.headers.get("content-length")
+        if declared and declared.isdigit() and int(declared) > MAX_BODY_BYTES:
+            return JSONResponse({"error": "body_too_large"}, status_code=413)
+        raw = await request.body()
+        if len(raw) > MAX_BODY_BYTES:
+            return JSONResponse({"error": "body_too_large"}, status_code=413)
+        try:
+            body = PolishRequest.model_validate_json(raw)
+        except ValidationError as e:
+            return JSONResponse({"error": "invalid_body", "detail": e.errors(include_url=False, include_input=False, include_context=False)[:5]}, status_code=400)
+        item = CopyItem(id="1", text=body.text, component_type=body.component_type, context=body.context)
+        err = check_limits([item], settings, body.glossary_overrides)
+        if err:
+            return JSONResponse({"error": err}, status_code=400)
+        result = await engine.polish(
+            body.text,
+            body.component_type,
+            body.tone or settings.default_tone,
+            body.context,
+            overrides=body.glossary_overrides,
+            client=client,
+            advise=body.advise,
+        )
         return JSONResponse(result.model_dump())
 
     def _gate_health_info() -> dict:

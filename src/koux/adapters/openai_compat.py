@@ -1,6 +1,7 @@
 """OpenAI 호환 /chat/completions 백엔드 (Ollama, mlx_lm.server, vLLM, 클라우드 API)."""
 
 import re
+import time
 
 import httpx
 
@@ -70,6 +71,28 @@ class OpenAICompatAdapter(ModelAdapter):
             return _THINK_TAG_RE.sub("", content).strip()
         except (ValueError, KeyError, IndexError) as e:
             raise AdapterError(f"응답 형식 오류: {r.text[:200]}") from e
+
+    async def warmup(self, messages: list[dict] | None = None) -> tuple[bool, float]:
+        """Preload weights and prefill the static system prompt KV cache on Ollama/vLLM."""
+        t0 = time.perf_counter()
+        body: dict[str, object] = {
+            "model": self.model,
+            "messages": messages or [{"role": "user", "content": "ok"}],
+            "temperature": 0.0,
+            "max_tokens": 1,
+        }
+        if self._reasoning_effort_ok:
+            body["reasoning_effort"] = "none"
+        try:
+            async with httpx.AsyncClient(headers=self._client.headers, timeout=self.settings.request_timeout) as c:
+                r = await c.post(f"{self.base_url}/chat/completions", json=body)
+                if self._reasoning_effort_ok and 400 <= r.status_code < 500:
+                    self._reasoning_effort_ok = False
+                    body.pop("reasoning_effort", None)
+                    r = await c.post(f"{self.base_url}/chat/completions", json=body)
+            return r.status_code < 400, time.perf_counter() - t0
+        except httpx.HTTPError:
+            return False, time.perf_counter() - t0
 
     async def health(self) -> tuple[bool, str]:
         try:

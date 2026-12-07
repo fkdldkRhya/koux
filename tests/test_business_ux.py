@@ -175,7 +175,7 @@ def test_cli_audit_command_json(tmp_path, settings, glossary):
         settings,
     )
     runner = CliRunner()
-    with patch("koux.cli.build_engine", return_value=fake_engine):
+    with patch("koux.cli.Settings", return_value=settings), patch("koux.cli.build_engine", return_value=fake_engine):
         r = runner.invoke(app, ["audit", str(target), "--json"])
     assert r.exit_code == 0, r.output
     data = json.loads(r.output)
