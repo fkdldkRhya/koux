@@ -72,3 +72,26 @@ def test_fallback_warns_in_info():
     Recorder("info", Console(file=s, width=200), None).emit(t, [ItemOutcome(id="1", original="가", polished="가", changed=False, fallback_reason="model_unavailable: x")])
     out = s.getvalue()
     assert "WARN" in out and "fallback" in out
+
+
+def test_info_shows_tokens_and_calls():
+    from koux.trace import StepRecord
+
+    t = Trace(client="team", tool="polish")
+    t.steps.append(StepRecord("call", 1000.0, {"attempt": 0, "usage": {"prompt_tokens": 1200, "completion_tokens": 50, "total_tokens": 1250}}))
+    t.steps.append(StepRecord("call", 1000.0, {"attempt": "verify", "usage": {"prompt_tokens": 1100, "completion_tokens": 20, "total_tokens": 1120}}))
+    s = io.StringIO()
+    Recorder("info", Console(file=s, width=200), None).emit(t, [ItemOutcome(id="1", original="원문", polished="교정", changed=True)])
+    out = s.getvalue()
+    assert "2,370 tok" in out and "35.0 tok/s" in out and "2 calls" in out
+
+
+def test_info_shows_gate_skip():
+    from koux.trace import StepRecord
+
+    t = Trace(client="team", tool="polish")
+    t.steps.append(StepRecord("gate", 12.0, {"checked": 1, "skipped": 1, "to_model": 0, "threshold": 0.7, "scores": {"1": 0.08}}))
+    s = io.StringIO()
+    Recorder("info", Console(file=s, width=200), None).emit(t, [ItemOutcome(id="1", original="저장했어요.", polished="저장했어요.", changed=False)])
+    out = s.getvalue()
+    assert "PASS" in out and "gate skip" in out

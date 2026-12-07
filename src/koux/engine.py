@@ -5,7 +5,7 @@ import re
 from difflib import SequenceMatcher
 from typing import Protocol
 
-from koux.adapters.base import AdapterError, ModelAdapter
+from koux.adapters.base import AdapterError, ModelAdapter, get_last_usage, reset_last_usage
 from koux.config import Settings
 from koux.gate import CopyGate, detect_gate_bypass
 from koux.glossary import Glossary, merge_glossary
@@ -13,7 +13,7 @@ from koux.jsonparse import extract_json
 from koux.naturalness import detect_awkward, detect_ux_advisories, format_hint
 from koux.placeholders import placeholder_multiset, protect, restore
 from koux.prompt import MaskedItem, _prefers_sentence, build_advise_messages, build_messages, build_verify_messages
-from koux.trace import Trace
+from koux.trace import Trace, summarize_trace
 from koux.types import AuditIssue, AuditResult, ComponentType, CopyItem, ItemOutcome, PolishResult, Tone, UxAdvice
 
 _HANGUL = re.compile(r"[가-힣]")
@@ -406,6 +406,16 @@ class Engine:
                 self.recorder.emit(trace, outcomes)
         return outcomes, trace
 
+    async def _call_model(
+        self, messages: list[dict], *, temperature: float, max_tokens: int, json_mode: bool = True
+    ) -> tuple[str, dict[str, int] | None]:
+        reset_last_usage()
+        raw = await self.adapter.generate(
+            messages, temperature=temperature, max_tokens=max_tokens, json_mode=json_mode
+        )
+        usage = get_last_usage() or getattr(self.adapter, "last_usage", None)
+        return raw, (dict(usage) if isinstance(usage, dict) else None)
+
     async def _advise_items(self, flagged: list[tuple["_Work", list]], glossary: Glossary, trace: Trace) -> None:
         """도메인 모호성이 감지된 항목에 대해 비즈니스 로직 기반 UX 대안 문구를 별도 패스로 추천한다."""
         bs = max(1, self.settings.batch_size)
@@ -425,8 +435,12 @@ class Engine:
             try:
                 async with self._sem:
                     with trace.step("call", attempt="advise") as d:
-                        raw = await self.adapter.generate(messages, temperature=self.settings.temperature, max_tokens=self.settings.max_tokens, json_mode=True)
+                        raw, usage = await self._call_model(
+                            messages, temperature=self.settings.temperature, max_tokens=self.settings.max_tokens, json_mode=True
+                        )
                         d["raw"] = raw
+                        if usage:
+                            d["usage"] = usage
                 data = extract_json(raw)
                 rows = data.get("advice", []) if isinstance(data, dict) else []
                 by_id = {str(r.get("id")): r for r in rows if isinstance(r, dict)}
@@ -485,8 +499,12 @@ class Engine:
         try:
             async with self._sem:
                 with trace.step("call", attempt="verify") as d:
-                    raw = await self.adapter.generate(messages, temperature=self.settings.temperature, max_tokens=VERIFY_MAX_TOKENS, json_mode=True)
+                    raw, usage = await self._call_model(
+                        messages, temperature=self.settings.temperature, max_tokens=VERIFY_MAX_TOKENS, json_mode=True
+                    )
                     d["raw"] = raw
+                    if usage:
+                        d["usage"] = usage
             data = extract_json(raw)
             rules = data.get("rules") if isinstance(data, dict) else None
             rules = {str(k): str(v).strip() for k, v in rules.items()} if isinstance(rules, dict) else {}
@@ -547,11 +565,13 @@ class Engine:
             try:
                 async with self._sem:
                     with trace.step("call", attempt=attempt) as d:
-                        raw = await self.adapter.generate(
+                        raw, usage = await self._call_model(
                             messages, temperature=self.settings.temperature,
                             max_tokens=self.settings.max_tokens, json_mode=True,
                         )
                         d["raw"] = raw
+                        if usage:
+                            d["usage"] = usage
             except AdapterError as e:
                 with trace.step("fallback", reason="model_unavailable", ids=[w.item.id for w in pending]):
                     for w in pending:
@@ -678,6 +698,7 @@ class Engine:
         return AuditResult(
             checked_count=len(items), issue_count=len(issues), issues=issues,
             request_id=trace.request_id, failed_ids=failed, advisories=advisories,
+            stats=summarize_trace(trace, adapter=self.adapter.name),
         )
 
     async def polish(
@@ -694,6 +715,7 @@ class Engine:
         return PolishResult(
             original=text, polished=o.polished, changed=o.changed, reason=o.reason or (o.fallback_reason or ""),
             tone=tone, adapter=self.adapter.name, request_id=trace.request_id, advice=o.advice,
+            stats=summarize_trace(trace, adapter=self.adapter.name),
         )
 
 

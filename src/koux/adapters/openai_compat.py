@@ -4,7 +4,7 @@ import re
 
 import httpx
 
-from koux.adapters.base import AdapterError, ModelAdapter
+from koux.adapters.base import AdapterError, ModelAdapter, normalize_usage, set_last_usage
 from koux.config import Settings
 
 _THINKING_MODEL_HINTS = ("qwen3", "qwen-3", "qwq")
@@ -24,12 +24,15 @@ class OpenAICompatAdapter(ModelAdapter):
         self.name = f"openai_compat:{self.model}"
         self._json_mode_ok = True
         self._reasoning_effort_ok = _is_thinking_model(self.model)
+        self.last_usage: dict[str, int] | None = None
         headers = {"Authorization": f"Bearer {settings.api_base_key}"} if settings.api_base_key else {}
         self._client = httpx.AsyncClient(headers=headers, timeout=settings.request_timeout)
 
     async def generate(
         self, messages: list[dict], *, temperature: float, max_tokens: int, json_mode: bool = False
     ) -> str:
+        self.last_usage = None
+        set_last_usage(None)
         body: dict[str, object] = {
             "model": self.model,
             "messages": messages,
@@ -59,7 +62,11 @@ class OpenAICompatAdapter(ModelAdapter):
         if r.status_code >= 400:
             raise AdapterError(f"HTTP {r.status_code}: {r.text[:200]}")
         try:
-            content = r.json()["choices"][0]["message"]["content"] or ""
+            payload = r.json()
+            usage = normalize_usage(payload.get("usage"))
+            self.last_usage = usage
+            set_last_usage(usage)
+            content = payload["choices"][0]["message"]["content"] or ""
             return _THINK_TAG_RE.sub("", content).strip()
         except (ValueError, KeyError, IndexError) as e:
             raise AdapterError(f"응답 형식 오류: {r.text[:200]}") from e

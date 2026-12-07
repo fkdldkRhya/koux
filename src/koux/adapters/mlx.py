@@ -10,7 +10,7 @@ import importlib.util
 from pathlib import Path
 from typing import Any
 
-from koux.adapters.base import AdapterError, ModelAdapter
+from koux.adapters.base import AdapterError, ModelAdapter, set_last_usage
 from koux.config import Settings
 
 DEFAULT_MLX_MODEL = "KYUNGYONG/kanana-1.5-8b-instruct-2505-mlx-4Bit"
@@ -32,6 +32,7 @@ class MlxAdapter(ModelAdapter):
         self.model = settings.model
         self.adapter_path: Path | None = settings.mlx_adapter_path
         self.name = f"mlx:{self.model}"
+        self.last_usage: dict[str, int] | None = None
         self._loaded_model: Any = None
         self._tokenizer: Any = None
         self._generate_fn: Any = None
@@ -75,30 +76,50 @@ class MlxAdapter(ModelAdapter):
         self._generate_fn = mlx_generate
         self._make_sampler_fn = make_sampler
 
-    def _generate_sync(self, messages: list[dict], temperature: float, max_tokens: int) -> str:
+    def _generate_sync(
+        self, messages: list[dict], temperature: float, max_tokens: int
+    ) -> tuple[str, dict[str, int] | None]:
         self._ensure_loaded()
         prompt = _format_chat_prompt(self._tokenizer, messages)
         sampler = self._make_sampler_fn(temp=float(temperature))
-        return self._generate_fn(
+        out = self._generate_fn(
             self._loaded_model,
             self._tokenizer,
             prompt=prompt,
             max_tokens=max_tokens,
             sampler=sampler,
             verbose=False,
-        )
+        ) or ""
+        usage: dict[str, int] | None = None
+        try:
+            encode = getattr(self._tokenizer, "encode", None)
+            if callable(encode):
+                p_tok = len(encode(prompt))
+                c_tok = len(encode(out))
+                usage = {
+                    "prompt_tokens": p_tok,
+                    "completion_tokens": c_tok,
+                    "total_tokens": p_tok + c_tok,
+                }
+        except Exception:
+            usage = None
+        return out, usage
 
     async def generate(
         self, messages: list[dict], *, temperature: float, max_tokens: int, json_mode: bool = False
     ) -> str:
+        self.last_usage = None
+        set_last_usage(None)
         # Metal GPU 명령 버퍼 충돌을 막기 위해 프로세스 내 직렬 실행
         async with self._get_lock():
             try:
-                out = await asyncio.to_thread(self._generate_sync, messages, temperature, max_tokens)
+                out, usage = await asyncio.to_thread(self._generate_sync, messages, temperature, max_tokens)
             except AdapterError:
                 raise
             except Exception as e:
                 raise AdapterError(f"MLX 추론 오류 ({self.model}): {e}") from e
+        self.last_usage = usage
+        set_last_usage(usage)
         return out or ""
 
     async def health(self) -> tuple[bool, str]:

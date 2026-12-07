@@ -111,6 +111,33 @@ koux serve --transport http
 
 ---
 
+### 방법 A-3. Apple Silicon Mac(Mac mini 등)에서 네이티브 MLX로 팀 서버 서빙 (Docker·Ollama 불필요)
+
+MLX는 Apple Metal GPU를 직접 쓰므로 **Linux Docker 컨테이너 안이 아니라 macOS 호스트에서 바로 실행**합니다. Ollama보다 추론 속도가 훨씬 빠르며, 별도 추론 서버 프로세스를 띄울 필요가 없습니다.
+
+```bash
+# 1) MLX + ONNX 게이트 포함 설치 (macOS Apple Silicon)
+uv tool install "koux[gate,mlx] @ git+https://github.com/fkdldkRhya/koux.git"
+# 또는 저장소 루트에서 로컬 설치: uv pip install -e ".[gate,mlx]"
+
+# 2) 프라이빗 ONNX 게이트 1회 설치 (이미 ~/.koux/models/active에 있으면 생략)
+HF_TOKEN="hf_xxx" koux gate install hf://fkdldkrhya/koux-gate-encoder-v6
+
+# 3) 팀 서버 실행 (첫 요청 시 Hugging Face에서 MLX 모델 자동 다운로드)
+KOUX_API_KEYS="team-key-1,team-key-2" \
+koux serve \
+  --backend mlx \
+  --model mlx-community/Qwen3-4B-4bit \
+  --host 0.0.0.0 \
+  --port 8000
+```
+
+> - `--model`을 생략하면 기본 MLX 모델(`KYUNGYONG/kanana-1.5-8b-instruct-2505-mlx-4Bit`)이 자동 선택됩니다.
+> - 자체 학습 LoRA 어댑터(`mlx_adapter/`)까지 함께 쓰려면 `--mlx-adapter ~/.koux/mlx_lora/mlx_adapter` (또는 환경변수 `KOUX_MLX_ADAPTER_PATH`)를 추가합니다.
+> - 백그라운드 상시 실행은 `tmux`나 macOS `launchd`를 권장합니다.
+
+---
+
 ### Step 4. 팀원 PC에서 서버에 연결하기 (1분 온보딩)
 
 팀원 PC에는 **LLM도, ONNX 모델도, `HF_TOKEN`도 필요 없습니다.**

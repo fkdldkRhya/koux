@@ -69,6 +69,30 @@ class AuditIssue(BaseModel):
     advice: str | None = None
 
 
+class StepStat(BaseModel):
+    stage: str
+    ms: float
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    total_tokens: int | None = None
+
+
+class RunStats(BaseModel):
+    adapter: str = ""
+    elapsed_ms: float = 0.0
+    llm_calls: int = 0
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    total_tokens: int | None = None
+    tokens_per_sec: float | None = None
+    gate_checked: int = 0
+    gate_skipped: int = 0
+    gate_threshold: float | None = None
+    gate_score: float | None = None
+    gate_route: str | None = None
+    steps: list[StepStat] = []
+
+
 class AuditResult(BaseModel):
     checked_count: int
     issue_count: int
@@ -76,6 +100,7 @@ class AuditResult(BaseModel):
     request_id: str
     failed_ids: list[str] = []  # 모델 장애·검증 실패로 검수하지 못한 항목 (원문 유지)
     advisories: list[UxAdvice] = []  # 자동 치환 외 비즈니스·도메인 맥락 UX 추천
+    stats: RunStats | None = None
 
 
 class PolishResult(BaseModel):
@@ -87,3 +112,4 @@ class PolishResult(BaseModel):
     adapter: str
     request_id: str
     advice: str | None = None
+    stats: RunStats | None = None

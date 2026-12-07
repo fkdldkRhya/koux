@@ -184,3 +184,46 @@ def test_load_settings_mlx_defaults_model(monkeypatch, tmp_path):
     s_custom = load_settings("mlx-community/Qwen3-4B-Instruct-2507-4bit", backend="mlx")
     assert s_custom.model == "mlx-community/Qwen3-4B-Instruct-2507-4bit"
 
+
+async def test_openai_compat_captures_token_usage(respx_mock, settings):
+    from koux.adapters.base import get_last_usage
+
+    respx_mock.post(URL).respond(
+        json={
+            "choices": [{"message": {"content": "저장했어요"}}],
+            "usage": {"prompt_tokens": 1200, "completion_tokens": 48, "total_tokens": 1248},
+        }
+    )
+    a = OpenAICompatAdapter(settings)
+    out = await a.generate([{"role": "user", "content": "x"}], temperature=0.0, max_tokens=64)
+    assert out == "저장했어요"
+    assert a.last_usage == {"prompt_tokens": 1200, "completion_tokens": 48, "total_tokens": 1248}
+    assert get_last_usage() == a.last_usage
+
+
+async def test_mlx_captures_token_usage_when_tokenizer_encodes(monkeypatch, settings):
+    import sys
+    import types
+
+    from koux.adapters.mlx import MlxAdapter
+
+    class EncodingTokenizer:
+        def apply_chat_template(self, messages, *, tokenize=False, add_generation_prompt=True):
+            return "hello world prompt"
+
+        def encode(self, text):
+            return text.split()
+
+    fake_mlx = types.ModuleType("mlx_lm")
+    fake_mlx.load = lambda model_id, adapter_path=None: ("M", EncodingTokenizer())
+    fake_mlx.generate = lambda model, tokenizer, *, prompt, max_tokens, sampler, verbose=False: "a b c d"
+    fake_su = types.ModuleType("mlx_lm.sample_utils")
+    fake_su.make_sampler = lambda temp=0.0: None
+    monkeypatch.setitem(sys.modules, "mlx_lm", fake_mlx)
+    monkeypatch.setitem(sys.modules, "mlx_lm.sample_utils", fake_su)
+
+    adapter = MlxAdapter(settings.model_copy(update={"backend": "mlx", "model": "org/m"}))
+    out = await adapter.generate([{"role": "user", "content": "hi"}], temperature=0.0, max_tokens=32)
+    assert out == "a b c d"
+    assert adapter.last_usage == {"prompt_tokens": 3, "completion_tokens": 4, "total_tokens": 7}
+

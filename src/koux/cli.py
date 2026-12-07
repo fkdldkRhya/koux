@@ -103,6 +103,88 @@ def resolve_tone(flag: Tone | None, project: ProjectConfig | None, settings: Set
     return flag or (effective_tone(project, settings.default_tone) if project else settings.default_tone)
 
 
+def _format_duration(ms: float) -> str:
+    return f"{ms:.0f}ms" if ms < 1000 else f"{ms / 1000:.2f}s"
+
+
+def _format_gate_detail(stats) -> Text | None:
+    if not stats or stats.gate_checked <= 0:
+        return None
+    if stats.gate_route == "skipped":
+        if stats.gate_score is not None and stats.gate_threshold is not None:
+            detail = f"score {stats.gate_score:.2f} < {stats.gate_threshold:.2f}"
+        else:
+            detail = "below threshold"
+        return Text.assemble(("skipped LLM ", "#10B981"), (f"({detail})", "dim"))
+    route_labels = {
+        "layer3": "Layer 3 rule",
+        "avoid": "glossary avoid rule",
+        "contract": "tone/component rule",
+    }
+    if stats.gate_route == "encoder" and stats.gate_score is not None and stats.gate_threshold is not None:
+        detail = f"score {stats.gate_score:.2f} >= {stats.gate_threshold:.2f}"
+    else:
+        detail = route_labels.get(
+            stats.gate_route or "",
+            f"{stats.gate_checked - stats.gate_skipped}/{stats.gate_checked} routed",
+        )
+    return Text.assemble(("routed to LLM ", "#38BDF8"), (f"({detail})", "dim"))
+
+
+def _format_latency_detail(stats) -> Text:
+    total = f"{stats.elapsed_ms / 1000:.2f}s"
+    parts = [f"{st.stage} {_format_duration(st.ms)}" for st in stats.steps]
+    if stats.llm_calls == 0:
+        parts.append("0 LLM calls")
+    if parts:
+        return Text.assemble((total, "#A78BFA"), (f"  ({' · '.join(parts)})", "dim"))
+    return Text(total, style="#A78BFA")
+
+
+def _format_tokens_detail(stats) -> Text | None:
+    if stats.total_tokens is None and stats.prompt_tokens is None and stats.completion_tokens is None:
+        return None
+    chunks: list[tuple[str, str]] = []
+    if stats.prompt_tokens is not None:
+        chunks.append((f"{stats.prompt_tokens:,} in", ""))
+    if stats.completion_tokens is not None:
+        chunks.append((f"{stats.completion_tokens:,} out", ""))
+    if stats.total_tokens is not None:
+        chunks.append((f"{stats.total_tokens:,} total", "dim"))
+    if stats.tokens_per_sec is not None:
+        chunks.append((f"{stats.tokens_per_sec:.1f} tok/s", "#38BDF8"))
+    t = Text()
+    for idx, (label, style) in enumerate(chunks):
+        if idx > 0:
+            t.append(" · ", style="dim")
+        t.append(label, style=style)
+    return t
+
+
+def _format_audit_stats_line(stats) -> Text:
+    t = Text("  ")
+    if stats.adapter:
+        t.append(stats.adapter, style="#38BDF8")
+        t.append("  ·  ", style="dim")
+    t.append(f"{stats.elapsed_ms / 1000:.2f}s", style="#A78BFA")
+    if stats.llm_calls > 0:
+        call_word = "call" if stats.llm_calls == 1 else "calls"
+        t.append(f"  ·  {stats.llm_calls} {call_word}", style="dim")
+    elif stats.adapter == "gate_only" or stats.gate_checked > 0:
+        t.append("  ·  0 LLM calls", style="dim")
+    if stats.total_tokens is not None:
+        detail_parts: list[str] = []
+        if stats.prompt_tokens is not None and stats.completion_tokens is not None:
+            detail_parts.append(f"{stats.prompt_tokens:,} in / {stats.completion_tokens:,} out")
+        if stats.tokens_per_sec is not None:
+            detail_parts.append(f"{stats.tokens_per_sec:.1f} tok/s")
+        suffix = f" ({' · '.join(detail_parts)})" if detail_parts else ""
+        t.append(f"  ·  {stats.total_tokens:,} tok{suffix}", style="dim")
+    if stats.gate_checked > 0:
+        t.append(f"  ·  gate skipped {stats.gate_skipped}/{stats.gate_checked}", style="dim")
+    return t
+
+
 @app.command()
 def check(
     text: str = typer.Argument(..., help="Korean UI copy to polish"),
@@ -137,6 +219,16 @@ def check(
             _kv_row(grid, "Note", Text(result.reason, style="#FBBF24"))
     if result.advice:
         _kv_row(grid, "Advice", Text(result.advice, style="#38BDF8"))
+    if result.stats is not None:
+        grid.add_row("", "")
+        _kv_row(grid, "Model", Text(result.adapter, style="#38BDF8"))
+        gate_txt = _format_gate_detail(result.stats)
+        if gate_txt is not None:
+            _kv_row(grid, "Gate", gate_txt)
+        _kv_row(grid, "Latency", _format_latency_detail(result.stats))
+        tok_txt = _format_tokens_detail(result.stats)
+        if tok_txt is not None:
+            _kv_row(grid, "Tokens", tok_txt)
     dot = "#10B981" if result.changed else "#8B5CF6"
     con.print(
         Panel(
@@ -337,6 +429,7 @@ def audit(
             if not (gate_source == "bundled" and not onnx_runtime_status()["ready"]):
                 gate = load_gate(gate_path)
 
+        t0 = time.perf_counter()
         if out_fmt == "table":
             with con.status(f"Linting {len(items)} strings (CPU gate)…"):
                 res = gate_lint_items(
@@ -356,6 +449,19 @@ def audit(
                 gate=gate,
                 threshold=settings.gate_threshold,
             )
+        from koux.types import RunStats
+
+        res = res.model_copy(
+            update={
+                "stats": RunStats(
+                    adapter="gate_only",
+                    elapsed_ms=round((time.perf_counter() - t0) * 1000, 1),
+                    gate_checked=len(items),
+                    gate_skipped=max(0, len(items) - res.issue_count),
+                    gate_threshold=settings.gate_threshold if gate is not None else None,
+                )
+            }
+        )
     else:
         engine = build_engine(settings, project, quiet=True)
         if out_fmt == "table":
@@ -412,6 +518,8 @@ def audit(
             con.print(atbl)
         if res.failed_ids:
             con.print(f"[#FBBF24]▲ {len(res.failed_ids)} strings skipped (model response error)[/]")
+        if res.stats is not None:
+            con.print(_format_audit_stats_line(res.stats))
 
     if fail_on_issue and res.issue_count > 0:
         raise typer.Exit(1)

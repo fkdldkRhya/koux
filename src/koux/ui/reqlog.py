@@ -4,13 +4,14 @@ from datetime import datetime
 
 from rich.text import Text
 
-from koux.trace import Trace
+from koux.trace import Trace, summarize_trace
 from koux.types import ItemOutcome
 
 
 def format_summary(trace: Trace, outcomes: list[ItemOutcome]) -> Text:
     changed = [o for o in outcomes if o.changed]
     fb = sum(1 for o in outcomes if o.fallback_reason)
+    stats = summarize_trace(trace)
 
     t = Text()
     t.append(datetime.fromtimestamp(trace.ts).strftime("%H:%M:%S"), style="dim")
@@ -40,5 +41,18 @@ def format_summary(trace: Trace, outcomes: list[ItemOutcome]) -> Text:
     if fb:
         t.append(f"  · {fb} fallback", style="#FBBF24")
 
+    if stats.gate_checked > 0 and stats.gate_skipped == stats.gate_checked and stats.llm_calls == 0:
+        t.append("  · gate skip", style="#10B981")
+    elif stats.gate_skipped > 0:
+        t.append(f"  · gate {stats.gate_skipped}/{stats.gate_checked} skip", style="dim")
+
     t.append(f"  · {trace.total_ms / 1000:.2f}s", style="#A78BFA")
+
+    if stats.total_tokens is not None:
+        tok_s = f" ({stats.tokens_per_sec:.1f} tok/s)" if stats.tokens_per_sec is not None else ""
+        t.append(f"  · {stats.total_tokens:,} tok{tok_s}", style="dim")
+
+    if stats.llm_calls > 1:
+        t.append(f"  · {stats.llm_calls} calls", style="dim")
+
     return t

@@ -154,9 +154,13 @@ HF_TOKEN=hf_xxx .private-data/.venv-train/bin/python scripts/publish_hf_private.
   --repo-id <owner>/<private-repo> \
   --mlx-adapter .private-data/corpus_v2/rewriter_kanana_8b_v2
 
-# 3) Apple Silicon Mac — Ollama 없이 MLX 인프로세스 실행
-pip install 'koux[gate,mlx]'
+# 3) Apple Silicon Mac — Docker·Ollama 없이 MLX 인프로세스 실행 & 팀 서버 서빙
+uv tool install "koux[gate,mlx] @ git+https://github.com/fkdldkRhya/koux.git"
 koux check "비밀번호가 성공적으로 변경되었습니다!" --type toast --backend mlx
+
+# Apple Silicon Mac(Mac mini 등)에서 네이티브 MLX 팀 서버로 바로 서빙 (Metal GPU 직접 가속)
+KOUX_API_KEYS=키1,키2 koux serve --backend mlx --model mlx-community/Qwen3-4B-4bit --host 0.0.0.0 --port 8000
+# (선택) 자체 학습 LoRA 어댑터 적용 시: --mlx-adapter ~/.koux/mlx_lora/mlx_adapter
 ```
 
 ---

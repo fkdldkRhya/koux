@@ -114,3 +114,51 @@ def test_eval_batch_options_reach_engine_and_report(runner, monkeypatch, setting
     rep = json.loads(out.read_text())
     assert rep["keep_total"] >= 30 and rep["change_total"] >= 30 and "call_p95" in rep and "flips" in rep
     assert {"id", "label", "text", "polished", "changed", "verify_rule"} <= set(rep["rows"][0])
+
+
+def test_check_displays_model_latency_and_tokens(runner, monkeypatch, settings, glossary):
+    from koux.adapters.base import set_last_usage
+
+    base_fn = replacer({"이 줄을 뺍니다": ("줄 삭제", "버튼은 명사형")})
+
+    class UsageFakeAdapter(FakeAdapter):
+        async def generate(self, messages, *, temperature, max_tokens, json_mode=False):
+            out = await super().generate(messages, temperature=temperature, max_tokens=max_tokens, json_mode=json_mode)
+            usage = {"prompt_tokens": 1500, "completion_tokens": 45, "total_tokens": 1545}
+            self.last_usage = usage
+            set_last_usage(usage)
+            return out
+
+    eng = Engine(UsageFakeAdapter(base_fn), glossary, settings)
+    monkeypatch.setattr(cli, "build_engine", lambda s, project=None, **kw: eng)
+    monkeypatch.setattr(cli, "Settings", lambda: settings)
+
+    r_panel = runner.invoke(cli.app, ["check", "이 줄을 뺍니다", "--type", "button"])
+    assert r_panel.exit_code == 0, r_panel.output
+    assert "Model" in r_panel.output and "fake" in r_panel.output
+    assert "Latency" in r_panel.output and "polish" in r_panel.output
+    assert "Tokens" in r_panel.output and "1,500 in" in r_panel.output and "45 out" in r_panel.output
+
+    r_json = runner.invoke(cli.app, ["check", "이 줄을 뺍니다", "--type", "button", "--json"])
+    assert r_json.exit_code == 0, r_json.output
+    data = json.loads(r_json.stdout)
+    assert data["stats"]["llm_calls"] == 1
+    assert data["stats"]["prompt_tokens"] == 1500
+    assert data["stats"]["completion_tokens"] == 45
+    assert data["stats"]["total_tokens"] == 1545
+    assert data["stats"]["steps"][0]["stage"] == "polish"
+
+
+def test_check_displays_gate_skip_when_gate_skips_llm(runner, monkeypatch, settings, glossary):
+    class LowScoreGate:
+        def score_batch(self, pairs):
+            return [0.05 for _ in pairs]
+
+    eng = Engine(FakeAdapter(replacer({})), glossary, settings, gate=LowScoreGate())
+    monkeypatch.setattr(cli, "build_engine", lambda s, project=None, **kw: eng)
+    monkeypatch.setattr(cli, "Settings", lambda: settings)
+
+    r = runner.invoke(cli.app, ["check", "변경 내용을 저장했어요.", "--type", "toast"])
+    assert r.exit_code == 0, r.output
+    assert "Gate" in r.output and "skipped LLM" in r.output and "0.05" in r.output
+    assert "0 LLM calls" in r.output
