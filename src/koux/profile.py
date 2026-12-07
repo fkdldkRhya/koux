@@ -385,7 +385,10 @@ async def build_profile(root: Path, cfg: ProjectConfig, engine, settings: Settin
         prof["words"] = words
     if ends := endings(texts):
         prof["endings"] = ends
-    from koux.history import replacements
+    from koux.history import edit_examples, replacements
+
+    if examples := edit_examples(root, cfg):
+        prof["edit_examples"] = examples
 
     if repl := replacements(root, cfg, current=texts):
         prof["replacements"] = repl

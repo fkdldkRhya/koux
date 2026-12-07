@@ -80,7 +80,8 @@ def _project_block(glossary: Glossary, *, api_doc_only: bool = False) -> str:
         return ""
     guidance = [g for g in p.guidance if not (api_doc_only and g.startswith(_UI_ENDING_GUIDANCE))]
     samples = [] if api_doc_only else p.samples
-    if not (p.product or p.terms or p.avoid or p.concepts or guidance or samples):
+    examples = [] if api_doc_only else p.edit_examples
+    if not (p.product or p.terms or p.avoid or p.concepts or guidance or samples or examples):
         return ""
     lines = ["프로젝트 규칙 (판단 순서: 보호 용어 지키기 → 객관적 문제 고치기 → 프로젝트 관례 → 기본 가이드):"]
     if p.product:
@@ -95,6 +96,8 @@ def _project_block(glossary: Glossary, *, api_doc_only: bool = False) -> str:
     lines += [f"- {g}" for g in guidance]
     if samples:
         lines.append("- 이 프로젝트의 기존 문구 예: " + " / ".join(samples))
+    if examples:
+        lines.append("- 이 팀이 실제로 고친 예(낱말이 달라도 같은 방향이면 같은 식으로 고친다): " + " / ".join(f"'{a}' → '{b}'" for a, b in examples))
     return "\n".join(lines) + "\n\n"
 
 

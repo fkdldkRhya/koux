@@ -140,6 +140,8 @@ def project_overrides(cfg: ProjectConfig) -> dict | None:
         "product": product,
         "replacements": dict(list(repl.items())[:40]),
         "speech_style": style,
+        "edit_examples": [[x[0][:80], x[1][:80]] for x in (a.get("edit_examples") or [])
+                          if isinstance(x, list) and len(x) == 2 and all(isinstance(t, str) for t in x)][:12],
         "terms": terms[:MAX_TERMS],
         "avoid": dict(list(cfg.avoid.items())[:MAX_TERMS]),
         "concepts": dict(list(concepts.items())[:MAX_TERMS]),

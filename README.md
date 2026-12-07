@@ -175,6 +175,7 @@ KOUX_API_KEYS=키1,키2 koux serve --backend mlx --model mlx-community/Qwen3-4B-
 | `KOUX_MLX_ADAPTER_PATH` | (없음) | `backend=mlx`일 때 적용할 로컬 LoRA 어댑터 디렉터리 |
 | `KOUX_DEFAULT_TONE` | `friendly` | 기본 톤 (`friendly` · `b2b` · `formal`) |
 | `KOUX_GATE_ENABLED` | `true` | `false`면 내장·설치 게이트를 건너뛰고 LLM 직접 호출 |
+| `KOUX_ALLOW_EXTERNAL` | `false` | `KOUX_BASE_URL`이 이 기기·사내망 밖(예: 클라우드 모델의 OpenAI 호환 주소)일 때 `true`여야 문구를 보냅니다. 게이트를 통과한 화면 문구와 프로젝트 규칙만 전송되고 코드는 전송되지 않습니다. `KOUX_API_BASE_KEY`에 키를 넣습니다 |
 | `KOUX_GATE_MODEL` | (자동/`installed`/`bundled`) | Layer 4 ONNX/PyTorch 게이트 모델 경로 |
 | `KOUX_GATE_THRESHOLD` | `0.70` | 게이트 확률 임계값 (미만은 LLM 스킵) |
 | `KOUX_API_KEYS` | (없음) | 쉼표로 구분한 팀 서버 인증 키 |

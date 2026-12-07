@@ -17,6 +17,27 @@ def _is_thinking_model(model: str) -> bool:
     return any(h in low for h in _THINKING_MODEL_HINTS)
 
 
+def is_external_url(url: str) -> bool:
+    """이 기기·사내망(사설 IP, .local, 점 없는 호스트 이름) 밖의 주소인가."""
+    import ipaddress
+    from urllib.parse import urlsplit
+
+    host = (urlsplit(url).hostname or "").lower()
+    if not host or host == "localhost" or "." not in host and ":" not in host:
+        return False
+    if host.endswith((".local", ".internal", ".lan", ".localhost")):
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return True
+    return not (ip.is_private or ip.is_loopback or ip.is_link_local)
+
+
+EXTERNAL_REFUSED = ("외부 모델 주소({url})로는 문구를 보내지 않아요. 보내려면 ~/.koux/.env에 KOUX_ALLOW_EXTERNAL=true를 적으세요 "
+                    "(게이트를 통과한 화면 문구와 프로젝트 규칙이 전송돼요. 코드는 전송되지 않아요).")
+
+
 class OpenAICompatAdapter(ModelAdapter):
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
@@ -34,6 +55,8 @@ class OpenAICompatAdapter(ModelAdapter):
     ) -> str:
         self.last_usage = None
         set_last_usage(None)
+        if not self.settings.allow_external and is_external_url(self.base_url):
+            raise AdapterError(EXTERNAL_REFUSED.format(url=self.base_url))
         body: dict[str, object] = {
             "model": self.model,
             "messages": messages,

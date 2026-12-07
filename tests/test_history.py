@@ -74,3 +74,25 @@ def test_word_still_common_in_current_copy_is_not_a_team_rule(tmp_path):
     r = repo_with(tmp_path, before, after)
     current = ["적층 구성", "적층 순서", "적층 두께", "적층 없음", "값을 입력하세요."]
     assert replacements(r, load_project_config(r), current=current) == {"넣으세요": "입력하세요"}
+
+
+def test_edit_examples_are_short_real_pairs(tmp_path):
+    from koux.history import edit_examples
+
+    before = ["값을 넣으세요.", "이름을 넣으세요.", "코드를 넣으세요", "역할을 고르세요.", "getUserName 값을 넣으세요 그리고 아주 긴 문장이라서 예시로 쓰기에는 적절하지 않은 문구입니다"]
+    after = ["값을 입력하세요.", "이름을 입력하세요.", "코드를 입력하세요", "역할을 선택하세요.", "getUserName 값을 입력하세요 그리고 아주 긴 문장이라서 예시로 쓰기에는 적절하지 않은 문구입니다"]
+    r = repo_with(tmp_path, before, after)
+    ex = edit_examples(r, load_project_config(r))
+    assert ["값을 넣으세요.", "값을 입력하세요."] in ex and ["역할을 고르세요.", "역할을 선택하세요."] in ex
+    assert len(ex) == 2  # 교체 유형마다 하나, 길거나 코드가 섞인 문구는 빼고
+
+
+def test_edit_examples_reach_the_prompt(glossary):
+    from koux.glossary import merge_glossary
+    from koux.prompt import MaskedItem, build_messages
+    from koux.types import ComponentType
+
+    auto = {"strings": 100, "quality": 0.9, "edit_examples": [["생산 중단을 풉니다.", "생산 중단을 해제합니다."]]}
+    over = project_overrides(ProjectConfig(root=".", auto=auto))
+    user = build_messages([MaskedItem("1", "저장", ComponentType.BUTTON, None)], Tone.B2B, merge_glossary(glossary, over))[1]["content"]
+    assert "'생산 중단을 풉니다.' → '생산 중단을 해제합니다.'" in user and "같은 방향" in user

@@ -1754,6 +1754,17 @@ def doctor(
             "summary": f"{prefix}{target} — {local_msg}",
             "hint": "" if local_ok else "Start Ollama/vLLM or run `koux audit --gate-only` in CI",
         })
+    from koux.adapters.openai_compat import is_external_url
+
+    if settings.backend == "openai_compat" and not settings.server_url and is_external_url(settings.base_url):
+        checks.append({
+            "name": "external",
+            "label": "External Model",
+            "status": "warn",
+            "summary": ("UI copy that passes the gate is sent to " + settings.base_url) if settings.allow_external
+            else "blocked — copy is not sent outside this machine/network",
+            "hint": "Source code is never sent" if settings.allow_external else "Set KOUX_ALLOW_EXTERNAL=true in ~/.koux/.env to allow",
+        })
 
     # 6. Project config (.koux.yaml)
     proj_path = project.resolve()

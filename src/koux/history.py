@@ -109,3 +109,27 @@ def apply_replacements(text: str, rules: dict[str, str]) -> str:
         return token[:start] + rules[core] + token[start + len(core):]
 
     return _WORD.sub(swap, text)
+
+
+MAX_EXAMPLES = 12
+_CODEISH = re.compile(r"[a-z]{4,}|[{}$=<>]")
+
+
+def edit_examples(root: Path, cfg: ProjectConfig, rev: str = "HEAD") -> list[list[str]]:
+    """팀이 실제로 고친 짧은 예: 자주 나온 낱말 교체 유형마다 가장 짧은 쌍 하나. 리라이터가 팀의 방향을 일반화하는 데 쓴다."""
+    by: dict[tuple[str, str], list[tuple[str, str]]] = {}
+    for before, after in edit_pairs(root, cfg, rev):
+        if len(before) > 50 or _CODEISH.search(before):
+            continue
+        for swap in _word_swaps(before, after):
+            by.setdefault(swap, []).append((before, after))
+    out: list[list[str]] = []
+    seen: set[str] = set()
+    for _, pairs in sorted(by.items(), key=lambda kv: -len(kv[1])):
+        a, b = min(pairs, key=lambda p: len(p[0]))
+        if a not in seen:
+            seen.add(a)
+            out.append([a, b])
+        if len(out) == MAX_EXAMPLES:
+            break
+    return out
