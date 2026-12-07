@@ -539,6 +539,19 @@ def _extract(path: Path, src: str) -> list[tuple[str, int, Kind, str | None]]:
     return [(t, off, kind, _infer_code_identifier(src, off, kind)) for t, off, kind in _scan_code(src, jsx=Path(path).suffix not in _NO_JSX)]
 
 
+_PLAIN_END = re.compile(r"[가-힣](?<!니)다[.)\s]*$")  # 한다체 종결(~한다, ~없다): 화면 문구가 아니라 로그·주석투
+_TEMPLATE_EXPR = re.compile(r"\$\{[^}]*\}")
+_ENV_NAME = re.compile(r"\b[A-Z][A-Z0-9]*_[A-Z0-9_]{3,}\b")
+_CLI_HELP = re.compile(r"--[a-z][\w-]+|^\s{2,}\S+\s{2,}")
+
+
+def is_dev_string(text: str) -> bool:
+    """개발자가 읽는 문자열(로그, 명령줄 도움말, 환경변수 설명, 에이전트 지시문)인가. 화면 문구 검수 대상에서 뺀다."""
+    if _PLAIN_END.search(text.strip()) or _CLI_HELP.search(text):
+        return True
+    return bool(_ENV_NAME.search(_TEMPLATE_EXPR.sub("", text)))
+
+
 def _classify_surface(path: Path, comp: str, snippet: str) -> str:
     if comp == "api_doc":
         return "api_doc"
@@ -615,6 +628,8 @@ def extract_strings(
             continue
         in_api_dec = any(s <= off < e for s, e in api_spans)
         if in_api_dec and not include_api_docs and not file_is_api_doc:
+            continue
+        if is_dev_string(text) and not (in_api_dec or file_is_api_doc):  # API 문서는 한다체가 정상: 따로 다룬다
             continue
         line = _line_of(src, off)
         if _skip(lines, line, text):

@@ -385,3 +385,18 @@ def test_api_doc_balanced_identifier_and_type_extraction(tmp_path):
     assert ui_found["바뀌었나요?"] is None
     assert ui_found["안내 문구"] is None
 
+
+
+def test_developer_strings_are_not_ui_copy():
+    """로그·명령줄 도움말·환경변수 설명은 화면 문구가 아니다 (emma: 길이를 맞춘 '안 고친 문구' 150개 중 약 20개가 이런 문자열)."""
+    from koux.hooks.extract import is_dev_string
+
+    for t in ["git 훅 경로(core.hooksPath)를 바꾸지 않는다.", "${category} 에 ${id} 가 없다", "SMTP_USER 와 함께 준다",
+              "  approve    위험 변경 승인 기록을 쓴다(--key 변경 키 --by 승인자)", "도구 안 권한 판정 실패 — ${screen} ${action} 를 막는다",
+              "EMMA_FX_AUTO_DAYS 는 1~31 의 정수여야 합니다."]:
+        assert is_dev_string(t), t
+    for t in ["저장했습니다.", "환경 변수에서 삭제하세요.", "링크 id 가 너무 많습니다(${MAX_LINK_IDS}개까지).", "같은 날에 쉬는 날이 이미 있습니다.",
+              "데이터 없음", "다시 시도", "PCB 사양서를 저장했습니다"]:
+        assert not is_dev_string(t), t
+    src = 'export const A = "저장했습니다.";\nconst log = "git 훅 경로를 바꾸지 않는다.";\n'
+    assert [f.text for f in extract_strings(Path("src/a.ts"), src)] == ["저장했습니다."]
