@@ -111,8 +111,8 @@ docker compose build
 docker compose run --rm -e HF_TOKEN=hf_xxx koux \
   koux gate install hf://fkdldkrhya/koux-gate-encoder-v6
 
-# 2) 팀 서버 기동 (호스트 Ollama/vLLM 연동 + /health 헬스체크)
-KOUX_API_KEYS=키1,키2 KOUX_MODEL=qwen3:4b docker compose up -d
+# 2) 팀 서버 기동 (--wait: /health 준비될 때까지 대기 후 완료)
+KOUX_API_KEYS=키1,키2 KOUX_MODEL=gemma3:12b docker compose up -d --wait
 curl -fsS http://127.0.0.1:8000/health
 ```
 

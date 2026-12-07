@@ -72,11 +72,11 @@ docker compose run --rm \
 
 #### Step 3. 팀 서버 기동 및 헬스체크
 ```bash
-# 팀원에게 나눠줄 인증 키(쉼표 구분)를 지정해 백그라운드 실행
+# 팀원에게 나눠줄 인증 키(쉼표 구분)를 지정해 백그라운드 실행 (--wait: /health 통과까지 대기)
 KOUX_API_KEYS="team-key-alice,team-key-bob" \
-KOUX_MODEL="qwen3:4b" \
+KOUX_MODEL="gemma3:12b" \
 KOUX_BASE_URL="http://host.docker.internal:11434/v1" \
-docker compose up -d
+docker compose up -d --wait
 
 # 정상 기동 확인 (HTTP 200)
 curl -fsS http://127.0.0.1:8000/health

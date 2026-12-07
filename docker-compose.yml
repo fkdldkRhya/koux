@@ -12,7 +12,7 @@ services:
       # Inference backend (default: host Ollama; swap for vLLM / OpenAI-compatible endpoint)
       KOUX_BACKEND: "${KOUX_BACKEND:-openai_compat}"
       KOUX_BASE_URL: "${KOUX_BASE_URL:-http://host.docker.internal:11434/v1}"
-      KOUX_MODEL: "${KOUX_MODEL:-qwen3:4b}"
+      KOUX_MODEL: "${KOUX_MODEL:-gemma3:12b}"
       KOUX_API_BASE_KEY: "${KOUX_API_BASE_KEY:-}"
       # Team auth & rate limit (comma-separated keys; empty = no auth)
       KOUX_API_KEYS: "${KOUX_API_KEYS:-}"
