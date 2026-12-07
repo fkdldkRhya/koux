@@ -40,7 +40,7 @@ def settings(remote: bool) -> Settings:
 async def koux(repo: str, items: list[dict], remote: bool) -> list[dict]:
     s, snap = settings(remote), ROOT / repo / "snap"
     cfg = load_project_config(snap)
-    prof_path = ROOT / repo / f"profile-{'remote' if remote else 'local'}{'-v2' if WHO.endswith('-v2') else ''}.json"  # -v2: 기록 교체 규칙이 든 새 프로필
+    prof_path = ROOT / repo / f"profile-{'remote' if remote else 'local'}{'-v2' if WHO.endswith('-v2') or WHO.endswith('-v3') else ''}.json"  # -v2: 기록 교체 규칙이 든 새 프로필
     if not prof_path.exists():  # koux init을 컷오프 시점에 돌린 것과 같다
         prof = await build_profile(snap, cfg, build_engine(s, None, quiet=True), s)
         meta = ROOT / repo / "meta.json"  # 스냅숏에는 기록이 없다: 교체 규칙은 원래 저장소의 컷오프 커밋까지에서 배운다

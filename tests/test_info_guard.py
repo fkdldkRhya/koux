@@ -45,3 +45,12 @@ async def test_info_drop_repair_accepted(settings, glossary):
 async def test_edits_that_keep_information_pass(settings, glossary, text, good):
     out, calls = await run_one(settings, glossary, [reply(good)], text)
     assert out.changed and out.polished == good and len(calls) == 1
+
+
+async def test_middle_dot_is_not_swapped_for_comma(settings, glossary):
+    """가운뎃점 나열은 팀이 고른 표기다: 쉼표로 바꾼 수정안은 다시 요청하고, 안 되면 원문 유지 (맞대결 음성 9건 중 5건)."""
+    text = "KCS · KDS · 표준품셈을 근거로 답합니다"
+    out, calls = await run_one(settings, glossary, [reply("KCS, KDS, 표준품셈을 근거로 답변합니다")] * 2, text)
+    assert not out.changed and not out.fallback_reason and "가운뎃점" in calls[1][-1]["content"]
+    out, _ = await run_one(settings, glossary, [reply("KCS · KDS · 표준품셈을 근거로 답변합니다")], text)
+    assert out.changed

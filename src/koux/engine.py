@@ -962,7 +962,7 @@ class Engine:
                 return
         with trace.step("fallback", ids=[w.item.id for w in pending]):
             for w in pending:
-                if (w.error or "").startswith(("style_kept", "term_dropped", "info_dropped", "concept_conflated", "code_added", "id_leaked", "choppy_fragment")):  # 용어·정보·동작을 지킬 수정안이 없으면 원문 유지: 검수한 결과다(미검수 아님)
+                if (w.error or "").startswith(("style_kept", "dot_to_comma", "term_dropped", "info_dropped", "concept_conflated", "code_added", "id_leaked", "choppy_fragment")):  # 용어·정보·동작을 지킬 수정안이 없으면 원문 유지: 검수한 결과다(미검수 아님)
                     w.finish(w.masked, False, "", None)
                 else:
                     w.fallback(w.error or "unknown")
@@ -998,6 +998,8 @@ class Engine:
             return "empty"
         if placeholder_multiset(polished) != placeholder_multiset(w.masked):
             return f"placeholder_mismatch: {polished}"
+        if polished.count("·") < w.masked.count("·") and polished.count(",") > w.masked.count(","):
+            return "dot_to_comma"
         for t in terms:  # 원문에 있던 보호 용어가 빠지면 다시 요청 (띄어쓰기·조사 차이는 허용)
             if _squash(t) in _squash(w.masked) and _squash(t) not in _squash(polished):
                 return f"term_dropped: {t}"
@@ -1084,5 +1086,6 @@ _NOTE = {
     "bad_json": "JSON 형식이 아니었습니다. 지정한 JSON 객체 하나만 출력하세요.",
     "missing_id": "이 id가 답에 없었습니다. 모든 id를 포함하세요.",
     "empty": "polished가 비어 있었습니다.",
+    "dot_to_comma": "가운뎃점(·) 나열을 쉼표로 바꾸지 마세요. 가운뎃점은 원문 그대로 두세요.",
     "placeholder_mismatch": "자리표시자(⟦n⟧)가 누락되거나 바뀌었습니다. 원문의 자리표시자를 모두 그대로 남기세요.",
 }
