@@ -128,6 +128,11 @@ def test_info_dropped_catches_real_loss(original, bad):
 def test_concept_conflated_catches_action_swap(glossary):
     assert _concept_conflated("적용하지 않고 닫기", "저장하지 않고 닫기", glossary.do_not_conflate) == ("적용", "저장")
     assert _concept_conflated("임시저장", "제출하기", glossary.do_not_conflate) == ("임시저장", "제출")
+    assert _concept_conflated("계정 비활성화", "계정 삭제", glossary.do_not_conflate) == ("비활성화", "삭제")
+    assert _concept_conflated("문서 보관", "문서 삭제", glossary.do_not_conflate) == ("보관", "삭제")
+    assert _concept_conflated("기기 연결 해제", "기기 삭제", glossary.do_not_conflate) == ("연결 해제", "삭제")
+    assert _concept_conflated("로그아웃할까요?", "탈퇴할까요?", glossary.do_not_conflate) == ("로그아웃", "탈퇴")
+    assert _concept_conflated("폴더 복사", "폴더 이동", glossary.do_not_conflate) == ("복사", "이동")
     assert _concept_conflated("적용하지 않고 닫기", "적용 없이 닫기", glossary.do_not_conflate) is None
     assert _concept_conflated("이 작업은 취소될 수 없습니다.", "되돌릴 수 없어요.", glossary.do_not_conflate) is None
 
