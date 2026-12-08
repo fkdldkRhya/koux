@@ -67,6 +67,22 @@ async def koux(repo: str, items: list[dict], remote: bool) -> list[dict]:
         if b["examples"]:
             proj["guidance"] = proj.get("guidance", []) + ["이 팀이 실제로 고친 예(같은 방향으로 고친다): " + " / ".join(f"'{a}' → '{c}'" for a, c in b["examples"][:16])]
         thr = 0.0
+    if "-knn" in WHO:  # 문구마다 이 팀의 과거 수정 중 가장 비슷한 것 K개를 붙이고 게이트를 끈다: 작은 모델이 예를 보고 팀 방향을 따라가는지 본다
+        import copy
+
+        pairs = [json.loads(l) for l in (ROOT / repo / "train_pairs.jsonl").open(encoding="utf-8")]
+        pairs = list({(q["before"], q["after"]): q for q in pairs if len(q["before"]) <= 80 and len(q["after"]) <= 80}.values())
+        grams = lambda t: {t[i:i + n] for n in (2, 3) for i in range(len(t) - n + 1)}
+        index = [(grams(q["before"]), q) for q in pairs]
+        k, outs = int(os.environ.get("VERSUS_K", "6")), []
+        for x in items:
+            g = grams(x["text"])
+            near = sorted(index, key=lambda e: -len(g & e[0]) / (len(g | e[0]) or 1))[:k]
+            o = copy.deepcopy(over) or {}
+            o.setdefault("project", {})["edit_examples"] = [[q["before"], q["after"]] for _, q in near]
+            got, _ = await eng.run([CopyItem(id=x["id"], text=x["text"], component_type=ComponentType.AUTO)], tone, overrides=o, use_cache=False, gate_threshold=0.0)
+            outs += got
+        return [{"id": o.id, "out": o.polished, "reason": o.reason, "fallback": o.fallback_reason} for o in outs]
     outs, _ = await eng.run([CopyItem(id=x["id"], text=x["text"], component_type=ComponentType.AUTO) for x in items], tone,
                             overrides=over, use_cache=False, gate_threshold=thr)
     return [{"id": o.id, "out": o.polished, "reason": o.reason, "fallback": o.fallback_reason} for o in outs]
